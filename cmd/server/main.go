@@ -59,6 +59,21 @@ func main() {
 		cfg.OA.Timeout,
 		cfg.OA.InsecureSkipVerify,
 	)
+	if cfg.OA.OrgMode == "jby" {
+		oaClient.WithJBYOrg(oa.JBYOptions{
+			TxlcxURL:          cfg.OA.JBY.TxlcxURL,
+			GroupSearchURL:    cfg.OA.JBY.GroupSearchURL,
+			JGBH:              cfg.OA.JBY.JGBH,
+			ZXBM:              cfg.OA.JBY.ZXBM,
+			Client:            cfg.OA.JBY.Client,
+			Channel:           cfg.OA.JBY.Channel,
+			FFBM:              cfg.OA.JBY.FFBM,
+			DefaultDeptIDs:    cfg.OA.JBY.DefaultDeptIDs,
+			DefaultRoles:      cfg.OA.JBY.DefaultRoles,
+			DefaultMainDeptID: cfg.OA.JBY.DefaultMainDeptID,
+			DefaultUserID:     cfg.OA.JBY.DefaultUserID,
+		})
+	}
 
 	meetingHandler := handler.NewMeetingHandler(cfg, pnmClient, roomStore)
 	clientHandler := handler.NewClientHandler(cfg, pnmClient, oaClient, roomStore)

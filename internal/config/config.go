@@ -38,13 +38,29 @@ type RedisConfig struct {
 }
 
 type OAConfig struct {
+	OrgMode              string        `yaml:"org_mode"`
 	OrgAPIURL            string        `yaml:"org_api_url"`
+	JBY                  JBYOrgConfig  `yaml:"jby"`
 	DefaultInviteHookURL string        `yaml:"default_invite_hook_url"`
 	AllowedHookHosts     []string      `yaml:"allowed_hook_hosts"`
 	AuthHeaderName       string        `yaml:"auth_header_name"`
 	AuthHeaderValue      string        `yaml:"auth_header_value"`
 	Timeout              time.Duration `yaml:"timeout"`
 	InsecureSkipVerify   bool          `yaml:"insecure_skip_verify"`
+}
+
+type JBYOrgConfig struct {
+	TxlcxURL          string `yaml:"txlcx_url"`
+	GroupSearchURL    string `yaml:"group_search_url"`
+	JGBH              string `yaml:"jgbh"`
+	ZXBM              string `yaml:"zxbm"`
+	Client            string `yaml:"client"`
+	Channel           string `yaml:"channel"`
+	FFBM              string `yaml:"ffbm"`
+	DefaultDeptIDs    string `yaml:"default_deptids"`
+	DefaultRoles      string `yaml:"default_roles"`
+	DefaultMainDeptID string `yaml:"default_main_deptid"`
+	DefaultUserID     int64  `yaml:"default_userid"`
 }
 
 func Load(path string) (*Config, error) {
@@ -82,6 +98,18 @@ func (c *Config) applyDefaults() {
 	}
 	if c.OA.Timeout <= 0 {
 		c.OA.Timeout = 5 * time.Second
+	}
+	c.OA.OrgMode = strings.ToLower(strings.TrimSpace(c.OA.OrgMode))
+	if c.OA.OrgMode == "" {
+		c.OA.OrgMode = "generic"
+	}
+	if c.OA.OrgMode == "jby" {
+		if c.OA.JBY.Client == "" {
+			c.OA.JBY.Client = "4"
+		}
+		if c.OA.JBY.ZXBM == "" {
+			c.OA.JBY.ZXBM = c.OA.JBY.JGBH
+		}
 	}
 }
 

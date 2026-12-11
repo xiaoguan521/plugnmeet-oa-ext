@@ -29,6 +29,8 @@ type Department struct {
 	DeptID   string `json:"dept_id"`
 	Name     string `json:"name"`
 	ParentID string `json:"parent_id,omitempty"`
+	Type     string `json:"type,omitempty"`
+	UserNum  int    `json:"user_num,omitempty"`
 }
 
 type OrgUser struct {
@@ -66,8 +68,24 @@ type InviteHookPayload struct {
 	InvitedAt   int64         `json:"invited_at"`
 }
 
+type JBYOptions struct {
+	TxlcxURL          string
+	GroupSearchURL    string
+	JGBH              string
+	ZXBM              string
+	Client            string
+	Channel           string
+	FFBM              string
+	DefaultDeptIDs    string
+	DefaultRoles      string
+	DefaultMainDeptID string
+	DefaultUserID     int64
+}
+
 type HTTPClient struct {
+	orgMode         string
 	orgAPIURL       string
+	jby             JBYOptions
 	allowedHosts    []string
 	authHeaderName  string
 	authHeaderValue string
@@ -80,6 +98,7 @@ func NewHTTPClient(orgAPIURL string, allowedHosts []string, authHeaderName, auth
 		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // controlled via explicit config for internal self-signed certs
 	}
 	return &HTTPClient{
+		orgMode:         "generic",
 		orgAPIURL:       strings.TrimSpace(orgAPIURL),
 		allowedHosts:    allowedHosts,
 		authHeaderName:  strings.TrimSpace(authHeaderName),
@@ -89,6 +108,22 @@ func NewHTTPClient(orgAPIURL string, allowedHosts []string, authHeaderName, auth
 			Transport: tr,
 		},
 	}
+}
+
+func (c *HTTPClient) WithJBYOrg(opts JBYOptions) *HTTPClient {
+	c.orgMode = "jby"
+	opts.TxlcxURL = strings.TrimSpace(opts.TxlcxURL)
+	opts.GroupSearchURL = strings.TrimSpace(opts.GroupSearchURL)
+	opts.JGBH = strings.TrimSpace(opts.JGBH)
+	opts.ZXBM = strings.TrimSpace(opts.ZXBM)
+	if opts.ZXBM == "" {
+		opts.ZXBM = opts.JGBH
+	}
+	if opts.Client == "" {
+		opts.Client = "4"
+	}
+	c.jby = opts
+	return c
 }
 
 // ValidateHookURL enforces http/https and optional host allowlist to prevent SSRF.
@@ -125,6 +160,13 @@ func ValidateHookURL(rawURL string, allowedHosts []string) error {
 }
 
 func (c *HTTPClient) QueryOrg(ctx context.Context, params OrgQueryParams) (*OrgQueryResult, error) {
+	if c.orgMode == "jby" {
+		return c.queryJBYOrg(ctx, params)
+	}
+	return c.queryGenericOrg(ctx, params)
+}
+
+func (c *HTTPClient) queryGenericOrg(ctx context.Context, params OrgQueryParams) (*OrgQueryResult, error) {
 	if c.orgAPIURL == "" {
 		return nil, errors.New("oa.org_api_url is not configured")
 	}

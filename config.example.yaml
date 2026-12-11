@@ -19,8 +19,23 @@ redis:
   ttl: "24h"
 
 oa:
-  # OA 后端组织架构/人员查询接口（支持 ?operator_user_id=&dept_id=&keyword=）
+  # 组织架构接入模式："generic"（默认 GET 接口）或 "jby"（txlcx.service + group.service）
+  org_mode: "generic"
+  # org_mode=generic 时使用的组织架构/人员查询接口（支持 ?operator_user_id=&dept_id=&keyword=）
   org_api_url: "https://oa.example.com/api/org/tree"
+  # org_mode=jby 时配置通讯录与搜索接口参数（无关键词走 txlcx 取 personid，有关键词走 group 取 userid）
+  jby:
+    txlcx_url: "http://oa.example.com/pt-web/app/common/txlcx.service"
+    group_search_url: "http://oa.example.com/pt-web/app/common/group.service"
+    jgbh: "1000000001"
+    zxbm: "1000000001"
+    client: "4"
+    channel: "zmd"
+    ffbm: "14"
+    default_deptids: ""
+    default_roles: ""
+    default_main_deptid: ""
+    default_userid: 0
   # OA 邀请通知默认回调地址（建会未传 invite_hook_url 时使用）
   default_invite_hook_url: "https://oa.example.com/api/plugnmeet/invite-notify"
   # SSRF 防护：允许回调的 OA Host 白名单（支持 host 或 host:port）
