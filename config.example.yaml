@@ -1,0 +1,33 @@
+server:
+  listen: ":8090"
+
+plugnmeet:
+  # Docker Compose 内网直连 plugnmeet-server
+  internal_url: "http://plugnmeet-server:8080"
+  # 拼接返回给 OA 前端的 join_url 前缀
+  public_base_url: "https://meeting.example.com"
+  # 与 plugnmeet-server config.yaml 中的 client.api_key / client.secret 保持一致
+  api_key: "REPLACE_WITH_API_KEY"
+  secret: "REPLACE_WITH_API_SECRET"
+  timeout: "10s"
+
+redis:
+  addr: "redis:6379"
+  password: ""
+  db: 0
+  key_prefix: "oa_ext:room:"
+  ttl: "24h"
+
+oa:
+  # OA 后端组织架构/人员查询接口（支持 ?operator_user_id=&dept_id=&keyword=）
+  org_api_url: "https://oa.example.com/api/org/tree"
+  # OA 邀请通知默认回调地址（建会未传 invite_hook_url 时使用）
+  default_invite_hook_url: "https://oa.example.com/api/plugnmeet/invite-notify"
+  # SSRF 防护：允许回调的 OA Host 白名单（支持 host 或 host:port）
+  allowed_hook_hosts:
+    - "oa.example.com"
+  # 调用 OA 接口时携带的出向鉴权头（不需要可留空）
+  auth_header_name: "X-OA-Ext-Token"
+  auth_header_value: "REPLACE_WITH_OA_SHARED_TOKEN"
+  timeout: "5s"
+  insecure_skip_verify: false

@@ -1,0 +1,268 @@
+package handler
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"strings"
+	"time"
+
+	"plugnmeet-oa-ext/internal/auth"
+	"plugnmeet-oa-ext/internal/config"
+	"plugnmeet-oa-ext/internal/oa"
+	"plugnmeet-oa-ext/internal/pnm"
+	"plugnmeet-oa-ext/internal/store"
+)
+
+const maxInviteesPerRequest = 200
+
+type ClientHandler struct {
+	cfg   *config.Config
+	pnm   pnm.Client
+	oa    oa.Client
+	store store.RoomStore
+	now   func() time.Time
+}
+
+func NewClientHandler(cfg *config.Config, pnmClient pnm.Client, oaClient oa.Client, roomStore store.RoomStore) *ClientHandler {
+	return &ClientHandler{
+		cfg:   cfg,
+		pnm:   pnmClient,
+		oa:    oaClient,
+		store: roomStore,
+		now:   time.Now,
+	}
+}
+
+func (h *ClientHandler) verifyClientJWT(r *http.Request) (*auth.Claims, error) {
+	return auth.VerifyPlugNmeetToken(
+		h.cfg.PlugNmeet.APIKey,
+		h.cfg.PlugNmeet.Secret,
+		r.Header.Get("Authorization"),
+		h.now(),
+	)
+}
+
+func (h *ClientHandler) HandleOrgTree(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"status": false, "msg": "method not allowed"})
+		return
+	}
+
+	claims, err := h.verifyClientJWT(r)
+	if err != nil {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"status": false, "msg": err.Error()})
+		return
+	}
+
+	activeRoom, err := h.pnm.GetActiveRoomInfo(r.Context(), claims.RoomID)
+	if err != nil {
+		if errors.Is(err, pnm.ErrRoomNotActive) {
+			writeJSON(w, http.StatusForbidden, map[string]any{"status": false, "msg": "会议未在进行中"})
+			return
+		}
+		log.Printf("[org] room_id=%s getActiveRoomInfo failed: %v", claims.RoomID, err)
+		writeJSON(w, http.StatusBadGateway, map[string]any{"status": false, "msg": "校验会议状态失败"})
+		return
+	}
+	if !activeRoom.HasUser(claims.UserID) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"status": false, "msg": "当前用户不在会议中"})
+		return
+	}
+
+	orgRes, err := h.oa.QueryOrg(r.Context(), oa.OrgQueryParams{
+		OperatorUserID: claims.UserID,
+		DeptID:         strings.TrimSpace(r.URL.Query().Get("dept_id")),
+		Keyword:        strings.TrimSpace(r.URL.Query().Get("keyword")),
+	})
+	if err != nil {
+		log.Printf("[org] room_id=%s user_id=%s query OA org failed: %v", claims.RoomID, claims.UserID, err)
+		writeJSON(w, http.StatusBadGateway, map[string]any{"status": false, "msg": "获取组织架构失败"})
+		return
+	}
+
+	for i := range orgRes.Users {
+		orgRes.Users[i].InRoom = activeRoom.HasUser(orgRes.Users[i].UserID)
+	}
+
+	// Top-level "users" directly matches plugNmeet-client inviteService.ts normalizeCandidates().
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":      true,
+		"msg":         "success",
+		"users":       orgRes.Users,
+		"departments": orgRes.Departments,
+	})
+}
+
+type InviteReq struct {
+	RoomSID   string `json:"room_sid,omitempty"`
+	RoomTitle string `json:"room_title,omitempty"`
+	Inviter   *struct {
+		ExUserID string `json:"ex_user_id,omitempty"`
+	} `json:"inviter,omitempty"`
+	Invitees []oa.InviteeInfo `json:"invitees"`
+}
+
+func (h *ClientHandler) HandleInvite(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"status": false, "msg": "method not allowed"})
+		return
+	}
+
+	claims, err := h.verifyClientJWT(r)
+	if err != nil {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"status": false, "msg": err.Error()})
+		return
+	}
+
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"status": false, "msg": "failed to read request body"})
+		return
+	}
+	var req InviteReq
+	if err := json.Unmarshal(body, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"status": false, "msg": "invalid JSON body"})
+		return
+	}
+
+	if len(req.Invitees) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"status": false, "msg": "请选择至少一位参会者"})
+		return
+	}
+	if len(req.Invitees) > maxInviteesPerRequest {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"status": false,
+			"msg":    fmt.Sprintf("单次最多邀请 %d 位参会者", maxInviteesPerRequest),
+		})
+		return
+	}
+
+	activeRoom, err := h.pnm.GetActiveRoomInfo(r.Context(), claims.RoomID)
+	if err != nil {
+		if errors.Is(err, pnm.ErrRoomNotActive) {
+			writeJSON(w, http.StatusForbidden, map[string]any{"status": false, "msg": "会议未在进行中"})
+			return
+		}
+		log.Printf("[invite] room_id=%s getActiveRoomInfo failed: %v", claims.RoomID, err)
+		writeJSON(w, http.StatusBadGateway, map[string]any{"status": false, "msg": "校验会议状态失败"})
+		return
+	}
+	if !activeRoom.HasUser(claims.UserID) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"status": false, "msg": "当前用户不在会议中"})
+		return
+	}
+
+	// Deduplicate invitees and filter out participants who are already in the room.
+	seen := make(map[string]struct{}, len(req.Invitees))
+	toInvite := make([]oa.InviteeInfo, 0, len(req.Invitees))
+	alreadyInRoom := make([]string, 0)
+	for _, item := range req.Invitees {
+		uid := strings.TrimSpace(item.UserID)
+		name := strings.TrimSpace(item.Name)
+		if uid == "" || name == "" {
+			continue
+		}
+		if _, dup := seen[uid]; dup {
+			continue
+		}
+		seen[uid] = struct{}{}
+
+		if activeRoom.HasUser(uid) {
+			alreadyInRoom = append(alreadyInRoom, uid)
+			continue
+		}
+		toInvite = append(toInvite, oa.InviteeInfo{
+			UserID:     uid,
+			Name:       name,
+			Department: strings.TrimSpace(item.Department),
+		})
+	}
+
+	if len(toInvite) == 0 {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status": true,
+			"msg":    "所选人员均已在会议中",
+			"data": map[string]any{
+				"invited":         []string{},
+				"already_in_room": alreadyInRoom,
+			},
+		})
+		return
+	}
+
+	roomMeta, err := h.store.GetRoom(r.Context(), claims.RoomID)
+	if err != nil {
+		log.Printf("[invite] room_id=%s read redis hook meta failed: %v", claims.RoomID, err)
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"status": false, "msg": "读取会议回调配置失败"})
+		return
+	}
+
+	hookURL := strings.TrimSpace(h.cfg.OA.DefaultInviteHookURL)
+	oaMeetingID := ""
+	roomTitle := activeRoom.RoomInfo.RoomTitle
+	if roomMeta != nil {
+		if roomMeta.InviteHookURL != "" {
+			hookURL = roomMeta.InviteHookURL
+		}
+		oaMeetingID = roomMeta.OAMeetingID
+		if roomTitle == "" {
+			roomTitle = roomMeta.RoomTitle
+		}
+	}
+	if roomTitle == "" {
+		roomTitle = strings.TrimSpace(req.RoomTitle)
+	}
+	if hookURL == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"status": false, "msg": "当前会议未配置邀请通知回调地址"})
+		return
+	}
+
+	exUserID := claims.UserID
+	for _, p := range activeRoom.Participants {
+		if p.Identity == claims.UserID && p.ExUserID != "" {
+			exUserID = p.ExUserID
+			break
+		}
+	}
+	if exUserID == claims.UserID && req.Inviter != nil && strings.TrimSpace(req.Inviter.ExUserID) != "" {
+		exUserID = strings.TrimSpace(req.Inviter.ExUserID)
+	}
+
+	payload := oa.InviteHookPayload{
+		RoomID:      claims.RoomID,
+		RoomSID:     activeRoom.RoomInfo.SID,
+		OAMeetingID: oaMeetingID,
+		RoomTitle:   roomTitle,
+		Inviter: oa.InviterInfo{
+			UserID:   claims.UserID,
+			ExUserID: exUserID,
+			Name:     claims.Name,
+		},
+		Invitees:  toInvite,
+		InvitedAt: h.now().UTC().Unix(),
+	}
+
+	if err := h.oa.SendInviteHook(r.Context(), hookURL, payload); err != nil {
+		log.Printf("[invite] room_id=%s inviter=%s hook=%s failed: %v", claims.RoomID, claims.UserID, hookURL, err)
+		writeJSON(w, http.StatusBadGateway, map[string]any{"status": false, "msg": "发送 OA 邀请通知失败"})
+		return
+	}
+
+	invitedIDs := make([]string, 0, len(toInvite))
+	for _, u := range toInvite {
+		invitedIDs = append(invitedIDs, u.UserID)
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": true,
+		"msg":    fmt.Sprintf("已成功发送 %d 条参会邀请", len(invitedIDs)),
+		"data": map[string]any{
+			"invited":         invitedIDs,
+			"already_in_room": alreadyInRoom,
+		},
+	})
+}

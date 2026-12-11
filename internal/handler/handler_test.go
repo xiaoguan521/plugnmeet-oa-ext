@@ -1,0 +1,250 @@
+package handler
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"plugnmeet-oa-ext/internal/auth"
+	"plugnmeet-oa-ext/internal/config"
+	"plugnmeet-oa-ext/internal/oa"
+	"plugnmeet-oa-ext/internal/pnm"
+	"plugnmeet-oa-ext/internal/store"
+)
+
+type memStore struct {
+	rooms map[string]store.RoomHookMeta
+}
+
+func (m *memStore) SaveRoom(_ context.Context, meta store.RoomHookMeta) error {
+	if m.rooms == nil {
+		m.rooms = map[string]store.RoomHookMeta{}
+	}
+	m.rooms[meta.RoomID] = meta
+	return nil
+}
+
+func (m *memStore) GetRoom(_ context.Context, roomID string) (*store.RoomHookMeta, error) {
+	v, ok := m.rooms[roomID]
+	if !ok {
+		return nil, nil
+	}
+	return &v, nil
+}
+
+type fakePNM struct {
+	lastCreateReq pnm.CreateRoomReq
+	activeRoom    *pnm.ActiveRoomInfo
+}
+
+func (f *fakePNM) CreateRoom(_ context.Context, req pnm.CreateRoomReq) (*pnm.RoomInfo, error) {
+	f.lastCreateReq = req
+	return &pnm.RoomInfo{
+		RoomID:    req.RoomID,
+		SID:       "sid-001",
+		RoomTitle: req.Metadata.RoomTitle,
+	}, nil
+}
+
+func (f *fakePNM) GetJoinToken(_ context.Context, _ pnm.GetJoinTokenReq) (string, error) {
+	return "host-jwt-token", nil
+}
+
+func (f *fakePNM) GetActiveRoomInfo(_ context.Context, _ string) (*pnm.ActiveRoomInfo, error) {
+	if f.activeRoom == nil {
+		return nil, pnm.ErrRoomNotActive
+	}
+	return f.activeRoom, nil
+}
+
+type fakeOA struct {
+	orgResult    *oa.OrgQueryResult
+	lastHookURL  string
+	lastPayload  oa.InviteHookPayload
+	inviteCalled int
+}
+
+func (f *fakeOA) QueryOrg(_ context.Context, _ oa.OrgQueryParams) (*oa.OrgQueryResult, error) {
+	return f.orgResult, nil
+}
+
+func (f *fakeOA) SendInviteHook(_ context.Context, hookURL string, payload oa.InviteHookPayload) error {
+	f.inviteCalled++
+	f.lastHookURL = hookURL
+	f.lastPayload = payload
+	return nil
+}
+
+func testConfig() *config.Config {
+	return &config.Config{
+		PlugNmeet: config.PlugNmeetConfig{
+			InternalURL:   "http://plugnmeet-server:8080",
+			PublicBaseURL: "https://meet.example.com",
+			APIKey:        "plugnmeet",
+			Secret:        "test-secret",
+		},
+		OA: config.OAConfig{
+			DefaultInviteHookURL: "https://oa.internal/api/pnm/invite",
+			AllowedHookHosts:     []string{"oa.internal"},
+		},
+	}
+}
+
+func signTestJWT(secret, apiKey, roomID, userID, name string, isAdmin bool, now time.Time) string {
+	hdr := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256","typ":"JWT"}`))
+	payloadBytes, _ := json.Marshal(map[string]any{
+		"iss":      apiKey,
+		"sub":      userID,
+		"nbf":      now.Add(-time.Minute).Unix(),
+		"exp":      now.Add(10 * time.Minute).Unix(),
+		"room_id":  roomID,
+		"user_id":  userID,
+		"name":     name,
+		"is_admin": isAdmin,
+	})
+	payload := base64.RawURLEncoding.EncodeToString(payloadBytes)
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(hdr + "." + payload))
+	sig := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	return hdr + "." + payload + "." + sig
+}
+
+func TestCreateMeeting_SuccessAndSSRFReject(t *testing.T) {
+	cfg := testConfig()
+	st := &memStore{}
+	fp := &fakePNM{}
+	h := NewMeetingHandler(cfg, fp, st)
+
+	body := []byte(`{
+		"room_id": "oa-mtg-100",
+		"oa_meeting_id": "OA_88",
+		"room_title": "部门例会",
+		"webhook_url": "https://oa.internal/api/pnm/events",
+		"invite_hook_url": "https://oa.internal/api/pnm/custom-invite",
+		"host": {"user_id": "emp_1", "name": "张三"}
+	}`)
+
+	req := httptest.NewRequest(http.MethodPost, "/ext/oa/meeting/create", bytes.NewReader(body))
+	req.Header.Set("API-KEY", cfg.PlugNmeet.APIKey)
+	req.Header.Set("HASH-SIGNATURE", auth.SignHMAC(cfg.PlugNmeet.Secret, body))
+	rec := httptest.NewRecorder()
+	h.HandleCreateMeeting(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if fp.lastCreateReq.Metadata.RoomFeatures.WaitingRoomFeatures == nil ||
+		fp.lastCreateReq.Metadata.RoomFeatures.WaitingRoomFeatures.IsActive {
+		t.Fatal("expected waiting room explicitly disabled")
+	}
+	saved, _ := st.GetRoom(context.Background(), "oa-mtg-100")
+	if saved == nil || saved.InviteHookURL != "https://oa.internal/api/pnm/custom-invite" {
+		t.Fatalf("unexpected saved hook meta: %+v", saved)
+	}
+
+	// SSRF host not in allowlist must be rejected with 400.
+	badBody := []byte(`{
+		"room_id": "oa-mtg-101",
+		"room_title": "非法回调",
+		"invite_hook_url": "http://169.254.169.254/latest/meta-data",
+		"host": {"user_id": "emp_1", "name": "张三"}
+	}`)
+	badReq := httptest.NewRequest(http.MethodPost, "/ext/oa/meeting/create", bytes.NewReader(badBody))
+	badReq.Header.Set("API-KEY", cfg.PlugNmeet.APIKey)
+	badReq.Header.Set("HASH-SIGNATURE", auth.SignHMAC(cfg.PlugNmeet.Secret, badBody))
+	badRec := httptest.NewRecorder()
+	h.HandleCreateMeeting(badRec, badReq)
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for disallowed hook host, got %d", badRec.Code)
+	}
+}
+
+func TestClientOrgAndInvite_NonAdminAllowedAndFiltersInRoom(t *testing.T) {
+	cfg := testConfig()
+	now := time.Unix(1765422000, 0).UTC()
+	st := &memStore{}
+	_ = st.SaveRoom(context.Background(), store.RoomHookMeta{
+		RoomID:        "oa-mtg-100",
+		OAMeetingID:   "OA_88",
+		RoomTitle:     "部门例会",
+		InviteHookURL: "https://oa.internal/api/pnm/custom-invite",
+	})
+
+	fp := &fakePNM{
+		activeRoom: &pnm.ActiveRoomInfo{
+			RoomInfo: pnm.RoomInfo{RoomID: "oa-mtg-100", SID: "sid-001", RoomTitle: "部门例会"},
+			Participants: []pnm.ActiveParticipant{
+				{Identity: "emp_1", ExUserID: "emp_1", Name: "张三"},
+				{Identity: "emp_2", ExUserID: "emp_2", Name: "李四"},
+			},
+		},
+	}
+	fo := &fakeOA{
+		orgResult: &oa.OrgQueryResult{
+			Departments: []oa.Department{{DeptID: "d1", Name: "研发部"}},
+			Users: []oa.OrgUser{
+				{UserID: "emp_2", Name: "李四", Department: "研发部"},
+				{UserID: "emp_3", Name: "王五", Department: "研发部"},
+			},
+		},
+	}
+
+	ch := NewClientHandler(cfg, fp, fo, st)
+	ch.now = func() time.Time { return now }
+
+	// Non-admin participant (emp_2) should be allowed to query org and invite others.
+	jwtTok := signTestJWT(cfg.PlugNmeet.Secret, cfg.PlugNmeet.APIKey, "oa-mtg-100", "emp_2", "李四", false, now)
+
+	// 1. Org tree
+	orgReq := httptest.NewRequest(http.MethodGet, "/ext/client/org/tree?keyword=王", nil)
+	orgReq.Header.Set("Authorization", "Bearer "+jwtTok)
+	orgRec := httptest.NewRecorder()
+	ch.HandleOrgTree(orgRec, orgReq)
+	if orgRec.Code != http.StatusOK {
+		t.Fatalf("org expected 200, got %d: %s", orgRec.Code, orgRec.Body.String())
+	}
+	var orgResp struct {
+		Status bool         `json:"status"`
+		Users  []oa.OrgUser `json:"users"`
+	}
+	if err := json.Unmarshal(orgRec.Body.Bytes(), &orgResp); err != nil {
+		t.Fatalf("unmarshal org resp: %v", err)
+	}
+	if len(orgResp.Users) != 2 || !orgResp.Users[0].InRoom || orgResp.Users[1].InRoom {
+		t.Fatalf("unexpected in_room flags: %+v", orgResp.Users)
+	}
+
+	// 2. Invite (emp_1 is already in room, emp_3 is not)
+	invBody := []byte(`{
+		"invitees": [
+			{"user_id": "emp_1", "name": "张三"},
+			{"user_id": "emp_3", "name": "王五", "department": "研发部"}
+		]
+	}`)
+	invReq := httptest.NewRequest(http.MethodPost, "/ext/client/meeting/invite", bytes.NewReader(invBody))
+	invReq.Header.Set("Authorization", "Bearer "+jwtTok)
+	invRec := httptest.NewRecorder()
+	ch.HandleInvite(invRec, invReq)
+	if invRec.Code != http.StatusOK {
+		t.Fatalf("invite expected 200, got %d: %s", invRec.Code, invRec.Body.String())
+	}
+	if fo.inviteCalled != 1 {
+		t.Fatalf("expected OA hook called once, got %d", fo.inviteCalled)
+	}
+	if fo.lastHookURL != "https://oa.internal/api/pnm/custom-invite" {
+		t.Fatalf("unexpected hook url: %s", fo.lastHookURL)
+	}
+	if len(fo.lastPayload.Invitees) != 1 || fo.lastPayload.Invitees[0].UserID != "emp_3" {
+		t.Fatalf("expected only emp_3 invited, got: %+v", fo.lastPayload.Invitees)
+	}
+	if fo.lastPayload.Inviter.UserID != "emp_2" || fo.lastPayload.OAMeetingID != "OA_88" {
+		t.Fatalf("unexpected inviter/meta: %+v", fo.lastPayload)
+	}
+}

@@ -1,0 +1,256 @@
+package handler
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"time"
+
+	"plugnmeet-oa-ext/internal/auth"
+	"plugnmeet-oa-ext/internal/config"
+	"plugnmeet-oa-ext/internal/oa"
+	"plugnmeet-oa-ext/internal/pnm"
+	"plugnmeet-oa-ext/internal/store"
+)
+
+var validIDPattern = regexp.MustCompile(`^[a-zA-Z0-9-_]+$`)
+
+type MeetingHandler struct {
+	cfg   *config.Config
+	pnm   pnm.Client
+	store store.RoomStore
+	now   func() time.Time
+}
+
+func NewMeetingHandler(cfg *config.Config, pnmClient pnm.Client, roomStore store.RoomStore) *MeetingHandler {
+	return &MeetingHandler{
+		cfg:   cfg,
+		pnm:   pnmClient,
+		store: roomStore,
+		now:   time.Now,
+	}
+}
+
+type CreateMeetingReq struct {
+	RoomID               string   `json:"room_id"`
+	OAMeetingID          string   `json:"oa_meeting_id,omitempty"`
+	RoomTitle            string   `json:"room_title"`
+	RoomType             string   `json:"room_type,omitempty"` // "meeting" (default) | "live"
+	WelcomeMessage       string   `json:"welcome_message,omitempty"`
+	EmptyTimeout         uint32   `json:"empty_timeout,omitempty"`
+	MaxParticipants      uint32   `json:"max_participants,omitempty"`
+	RoomDuration         uint64   `json:"room_duration,omitempty"`
+	EnableCloudRecording bool     `json:"enable_cloud_recording,omitempty"`
+	AutoCloudRecording   bool     `json:"auto_cloud_recording,omitempty"`
+	WebhookURL           string   `json:"webhook_url,omitempty"`
+	InviteHookURL        string   `json:"invite_hook_url,omitempty"`
+	LogoutURL            string   `json:"logout_url,omitempty"`
+	Host                 HostInfo `json:"host"`
+}
+
+type HostInfo struct {
+	UserID     string `json:"user_id"`
+	ExUserID   string `json:"ex_user_id,omitempty"`
+	Name       string `json:"name"`
+	ProfilePic string `json:"profile_pic,omitempty"`
+}
+
+func (h *MeetingHandler) HandleCreateMeeting(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"status": false, "msg": "method not allowed"})
+		return
+	}
+
+	rawBody, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"status": false, "msg": "failed to read request body"})
+		return
+	}
+
+	if !auth.VerifyHMAC(
+		h.cfg.PlugNmeet.APIKey,
+		h.cfg.PlugNmeet.Secret,
+		r.Header.Get("API-KEY"),
+		r.Header.Get("HASH-SIGNATURE"),
+		rawBody,
+	) {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{
+			"status": false,
+			"msg":    "invalid API-KEY or HASH-SIGNATURE",
+		})
+		return
+	}
+
+	var req CreateMeetingReq
+	if err := json.Unmarshal(rawBody, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"status": false, "msg": "invalid JSON body"})
+		return
+	}
+
+	if err := validateCreateReq(&req, h.cfg.OA.AllowedHookHosts); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"status": false, "msg": err.Error()})
+		return
+	}
+
+	pnmReq := buildPNMCreateReq(&req)
+	roomInfo, err := h.pnm.CreateRoom(r.Context(), pnmReq)
+	if err != nil {
+		log.Printf("[create] room_id=%s create room failed: %v", req.RoomID, err)
+		writeJSON(w, http.StatusBadGateway, map[string]any{"status": false, "msg": err.Error()})
+		return
+	}
+
+	hookMeta := store.RoomHookMeta{
+		RoomID:        roomInfo.RoomID,
+		OAMeetingID:   strings.TrimSpace(req.OAMeetingID),
+		RoomTitle:     req.RoomTitle,
+		InviteHookURL: strings.TrimSpace(req.InviteHookURL),
+		CreatedBy:     req.Host.UserID,
+		CreatedAt:     h.now().UTC().Unix(),
+	}
+	if err := h.store.SaveRoom(r.Context(), hookMeta); err != nil {
+		log.Printf("[create] room_id=%s save redis hook meta failed: %v", req.RoomID, err)
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"status": false, "msg": "failed to persist meeting hook metadata"})
+		return
+	}
+
+	exUserID := strings.TrimSpace(req.Host.ExUserID)
+	if exUserID == "" {
+		exUserID = req.Host.UserID
+	}
+	token, err := h.pnm.GetJoinToken(r.Context(), pnm.GetJoinTokenReq{
+		RoomID: roomInfo.RoomID,
+		UserInfo: pnm.UserInfo{
+			Name:    req.Host.Name,
+			UserID:  req.Host.UserID,
+			IsAdmin: true,
+			UserMetadata: &pnm.UserMetadata{
+				ExUserID:   exUserID,
+				ProfilePic: strings.TrimSpace(req.Host.ProfilePic),
+			},
+		},
+	})
+	if err != nil {
+		log.Printf("[create] room_id=%s getJoinToken failed: %v", req.RoomID, err)
+		writeJSON(w, http.StatusBadGateway, map[string]any{"status": false, "msg": err.Error()})
+		return
+	}
+
+	joinURL := fmt.Sprintf("/?access_token=%s", url.QueryEscape(token))
+	if h.cfg.PlugNmeet.PublicBaseURL != "" {
+		joinURL = h.cfg.PlugNmeet.PublicBaseURL + joinURL
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": true,
+		"msg":    "success",
+		"data": map[string]any{
+			"room_id":      roomInfo.RoomID,
+			"sid":          roomInfo.SID,
+			"access_token": token,
+			"join_url":     joinURL,
+		},
+	})
+}
+
+func validateCreateReq(req *CreateMeetingReq, allowedHookHosts []string) error {
+	req.RoomID = strings.TrimSpace(req.RoomID)
+	req.RoomTitle = strings.TrimSpace(req.RoomTitle)
+	req.Host.UserID = strings.TrimSpace(req.Host.UserID)
+	req.Host.Name = strings.TrimSpace(req.Host.Name)
+	req.RoomType = strings.ToLower(strings.TrimSpace(req.RoomType))
+	if req.RoomType == "" {
+		req.RoomType = "meeting"
+	}
+
+	if req.RoomID == "" || !validIDPattern.MatchString(req.RoomID) {
+		return fmt.Errorf("room_id is required and must match ^[a-zA-Z0-9-_]+$")
+	}
+	if req.RoomTitle == "" {
+		return fmt.Errorf("room_title is required")
+	}
+	if req.RoomType != "meeting" && req.RoomType != "live" {
+		return fmt.Errorf("room_type must be 'meeting' or 'live'")
+	}
+	if req.Host.UserID == "" || !validIDPattern.MatchString(req.Host.UserID) {
+		return fmt.Errorf("host.user_id is required and must match ^[a-zA-Z0-9-_]+$")
+	}
+	if req.Host.Name == "" {
+		return fmt.Errorf("host.name is required")
+	}
+	if strings.TrimSpace(req.InviteHookURL) != "" {
+		if err := oa.ValidateHookURL(req.InviteHookURL, allowedHookHosts); err != nil {
+			return fmt.Errorf("invalid invite_hook_url: %w", err)
+		}
+	}
+	return nil
+}
+
+func buildPNMCreateReq(req *CreateMeetingReq) pnm.CreateRoomReq {
+	isLive := req.RoomType == "live"
+	features := pnm.RoomCreateFeatures{
+		AllowWebcams:     true,
+		MuteOnStart:      isLive,
+		AllowScreenShare: !isLive,
+		AdminOnlyWebcams: isLive,
+		RoomDuration:     req.RoomDuration,
+		EnableAnalytics:  true,
+		WaitingRoomFeatures: &pnm.WaitingRoomFeatures{
+			IsActive: false,
+		},
+	}
+
+	if req.EnableCloudRecording || req.AutoCloudRecording {
+		features.RecordingFeatures = &pnm.RecordingFeatures{
+			IsAllow:                  true,
+			IsAllowCloud:             true,
+			IsAllowLocal:             false,
+			EnableAutoCloudRecording: req.AutoCloudRecording,
+		}
+	}
+
+	var lockSettings *pnm.DefaultLockSettings
+	if isLive {
+		t := true
+		lockSettings = &pnm.DefaultLockSettings{
+			LockMicrophone:    &t,
+			LockWebcam:        &t,
+			LockScreenSharing: &t,
+			LockWhiteboard:    &t,
+			LockSharedNotepad: &t,
+		}
+	}
+
+	extraData := map[string]string{
+		"oa_type": req.RoomType,
+	}
+	if req.OAMeetingID != "" {
+		extraData["oa_meeting_id"] = strings.TrimSpace(req.OAMeetingID)
+	}
+
+	return pnm.CreateRoomReq{
+		RoomID:          req.RoomID,
+		EmptyTimeout:    req.EmptyTimeout,
+		MaxParticipants: req.MaxParticipants,
+		Metadata: pnm.RoomMetadata{
+			RoomTitle:           req.RoomTitle,
+			WelcomeMessage:      strings.TrimSpace(req.WelcomeMessage),
+			WebhookURL:          strings.TrimSpace(req.WebhookURL),
+			LogoutURL:           strings.TrimSpace(req.LogoutURL),
+			RoomFeatures:        features,
+			DefaultLockSettings: lockSettings,
+			ExtraData:           extraData,
+		},
+	}
+}
+
+func writeJSON(w http.ResponseWriter, statusCode int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(statusCode)
+	_ = json.NewEncoder(w).Encode(v)
+}

@@ -1,0 +1,99 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+type Config struct {
+	Server    ServerConfig    `yaml:"server"`
+	PlugNmeet PlugNmeetConfig `yaml:"plugnmeet"`
+	Redis     RedisConfig     `yaml:"redis"`
+	OA        OAConfig        `yaml:"oa"`
+}
+
+type ServerConfig struct {
+	Listen string `yaml:"listen"`
+}
+
+type PlugNmeetConfig struct {
+	InternalURL   string        `yaml:"internal_url"`
+	PublicBaseURL string        `yaml:"public_base_url"`
+	APIKey        string        `yaml:"api_key"`
+	Secret        string        `yaml:"secret"`
+	Timeout       time.Duration `yaml:"timeout"`
+}
+
+type RedisConfig struct {
+	Addr      string        `yaml:"addr"`
+	Password  string        `yaml:"password"`
+	DB        int           `yaml:"db"`
+	KeyPrefix string        `yaml:"key_prefix"`
+	TTL       time.Duration `yaml:"ttl"`
+}
+
+type OAConfig struct {
+	OrgAPIURL            string        `yaml:"org_api_url"`
+	DefaultInviteHookURL string        `yaml:"default_invite_hook_url"`
+	AllowedHookHosts     []string      `yaml:"allowed_hook_hosts"`
+	AuthHeaderName       string        `yaml:"auth_header_name"`
+	AuthHeaderValue      string        `yaml:"auth_header_value"`
+	Timeout              time.Duration `yaml:"timeout"`
+	InsecureSkipVerify   bool          `yaml:"insecure_skip_verify"`
+}
+
+func Load(path string) (*Config, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read config %q: %w", path, err)
+	}
+
+	var cfg Config
+	if err := yaml.Unmarshal(data, &cfg); err != nil {
+		return nil, fmt.Errorf("parse config %q: %w", path, err)
+	}
+
+	cfg.applyDefaults()
+	if err := cfg.validate(); err != nil {
+		return nil, err
+	}
+	return &cfg, nil
+}
+
+func (c *Config) applyDefaults() {
+	if c.Server.Listen == "" {
+		c.Server.Listen = ":8090"
+	}
+	c.PlugNmeet.InternalURL = strings.TrimRight(c.PlugNmeet.InternalURL, "/")
+	c.PlugNmeet.PublicBaseURL = strings.TrimRight(c.PlugNmeet.PublicBaseURL, "/")
+	if c.PlugNmeet.Timeout <= 0 {
+		c.PlugNmeet.Timeout = 10 * time.Second
+	}
+	if c.Redis.KeyPrefix == "" {
+		c.Redis.KeyPrefix = "oa_ext:room:"
+	}
+	if c.Redis.TTL <= 0 {
+		c.Redis.TTL = 24 * time.Hour
+	}
+	if c.OA.Timeout <= 0 {
+		c.OA.Timeout = 5 * time.Second
+	}
+}
+
+func (c *Config) validate() error {
+	if c.PlugNmeet.InternalURL == "" {
+		return errors.New("config: plugnmeet.internal_url is required")
+	}
+	if c.PlugNmeet.APIKey == "" || c.PlugNmeet.Secret == "" {
+		return errors.New("config: plugnmeet.api_key and plugnmeet.secret are required")
+	}
+	if c.Redis.Addr == "" {
+		return errors.New("config: redis.addr is required")
+	}
+	return nil
+}

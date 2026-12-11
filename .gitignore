@@ -1,0 +1,16 @@
+# Binaries & build outputs
+/dist/
+/bin/
+plugnmeet-oa-ext
+*.exe
+*.out
+*.test
+
+# Local secrets / runtime configs (never commit real secrets)
+config.yaml
+*.local.yaml
+
+# OS & IDE
+.DS_Store
+.idea/
+.vscode/
