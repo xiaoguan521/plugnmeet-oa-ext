@@ -41,6 +41,7 @@ func (m *memStore) GetRoom(_ context.Context, roomID string) (*store.RoomHookMet
 
 type fakePNM struct {
 	lastCreateReq pnm.CreateRoomReq
+	tokenReqs     []pnm.GetJoinTokenReq
 	activeRoom    *pnm.ActiveRoomInfo
 }
 
@@ -53,8 +54,9 @@ func (f *fakePNM) CreateRoom(_ context.Context, req pnm.CreateRoomReq) (*pnm.Roo
 	}, nil
 }
 
-func (f *fakePNM) GetJoinToken(_ context.Context, _ pnm.GetJoinTokenReq) (string, error) {
-	return "host-jwt-token", nil
+func (f *fakePNM) GetJoinToken(_ context.Context, req pnm.GetJoinTokenReq) (string, error) {
+	f.tokenReqs = append(f.tokenReqs, req)
+	return "tok-" + req.UserInfo.UserID, nil
 }
 
 func (f *fakePNM) GetActiveRoomInfo(_ context.Context, _ string) (*pnm.ActiveRoomInfo, error) {
@@ -69,6 +71,8 @@ type fakeOA struct {
 	lastHookURL  string
 	lastPayload  oa.InviteHookPayload
 	inviteCalled int
+	pushURLs     []string
+	pushPayloads []oa.JBYPushRemindPayload
 }
 
 func (f *fakeOA) QueryOrg(_ context.Context, _ oa.OrgQueryParams) (*oa.OrgQueryResult, error) {
@@ -79,6 +83,12 @@ func (f *fakeOA) SendInviteHook(_ context.Context, hookURL string, payload oa.In
 	f.inviteCalled++
 	f.lastHookURL = hookURL
 	f.lastPayload = payload
+	return nil
+}
+
+func (f *fakeOA) SendJBYPushRemind(_ context.Context, pushURL string, payload oa.JBYPushRemindPayload) error {
+	f.pushURLs = append(f.pushURLs, pushURL)
+	f.pushPayloads = append(f.pushPayloads, payload)
 	return nil
 }
 
@@ -246,5 +256,73 @@ func TestClientOrgAndInvite_NonAdminAllowedAndFiltersInRoom(t *testing.T) {
 	}
 	if fo.lastPayload.Inviter.UserID != "emp_2" || fo.lastPayload.OAMeetingID != "OA_88" {
 		t.Fatalf("unexpected inviter/meta: %+v", fo.lastPayload)
+	}
+}
+
+func TestClientInvite_JBYPushMintsTokenPerUser(t *testing.T) {
+	cfg := testConfig()
+	cfg.OA.InviteMode = "jby_push"
+	cfg.OA.JBYPush = config.JBYPushConfig{
+		SendTo:    "zmd,app_02",
+		SendTitle: "视频会议",
+		SendType:  "txt",
+		SendZXBM:  "1000000001",
+	}
+
+	now := time.Unix(1765422000, 0).UTC()
+	st := &memStore{}
+	_ = st.SaveRoom(context.Background(), store.RoomHookMeta{
+		RoomID:        "oa-mtg-200",
+		RoomTitle:     "张三的视频会议",
+		InviteHookURL: "http://oa.internal/PT/business/messages/pushRemindsByUserid.service",
+	})
+
+	fp := &fakePNM{
+		activeRoom: &pnm.ActiveRoomInfo{
+			RoomInfo: pnm.RoomInfo{RoomID: "oa-mtg-200", SID: "sid-200", RoomTitle: "张三的视频会议"},
+			Participants: []pnm.ActiveParticipant{
+				{Identity: "200000001", ExUserID: "200000001", Name: "张三"},
+			},
+		},
+	}
+	fo := &fakeOA{}
+
+	ch := NewClientHandler(cfg, fp, fo, st)
+	ch.now = func() time.Time { return now }
+
+	jwtTok := signTestJWT(cfg.PlugNmeet.Secret, cfg.PlugNmeet.APIKey, "oa-mtg-200", "200000001", "张三", true, now)
+	invBody := []byte(`{
+		"invitees": [
+			{"user_id": "200000001", "name": "张三"},
+			{"user_id": "200000002", "name": "李四"},
+			{"user_id": "200000003", "name": "王五"}
+		]
+	}`)
+	req := httptest.NewRequest(http.MethodPost, "/ext/client/meeting/invite", bytes.NewReader(invBody))
+	req.Header.Set("Authorization", "Bearer "+jwtTok)
+	rec := httptest.NewRecorder()
+	ch.HandleInvite(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(fp.tokenReqs) != 2 {
+		t.Fatalf("expected 2 join tokens minted (excluding in-room user), got %d", len(fp.tokenReqs))
+	}
+	if fp.tokenReqs[0].UserInfo.IsAdmin || fp.tokenReqs[1].UserInfo.IsAdmin {
+		t.Fatal("invitee join tokens must not be admin")
+	}
+	if len(fo.pushPayloads) != 2 {
+		t.Fatalf("expected 2 push calls, got %d", len(fo.pushPayloads))
+	}
+	if fo.pushPayloads[0].SendUsers != "200000002" || fo.pushPayloads[1].SendUsers != "200000003" {
+		t.Fatalf("unexpected sendUsers: %+v", fo.pushPayloads)
+	}
+	if fo.pushPayloads[0].SendTo != "zmd,app_02" || fo.pushPayloads[0].SendZXBM != "1000000001" {
+		t.Fatalf("unexpected push metadata: %+v", fo.pushPayloads[0])
+	}
+	wantSub := "https://meet.example.com/?access_token=tok-200000002"
+	if !bytes.Contains([]byte(fo.pushPayloads[0].SendContent), []byte(wantSub)) {
+		t.Fatalf("expected sendContent to contain %q, got %q", wantSub, fo.pushPayloads[0].SendContent)
 	}
 }

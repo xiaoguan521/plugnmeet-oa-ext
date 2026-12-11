@@ -38,15 +38,24 @@ type RedisConfig struct {
 }
 
 type OAConfig struct {
-	OrgMode              string        `yaml:"org_mode"`
-	OrgAPIURL            string        `yaml:"org_api_url"`
-	JBY                  JBYOrgConfig  `yaml:"jby"`
-	DefaultInviteHookURL string        `yaml:"default_invite_hook_url"`
-	AllowedHookHosts     []string      `yaml:"allowed_hook_hosts"`
-	AuthHeaderName       string        `yaml:"auth_header_name"`
-	AuthHeaderValue      string        `yaml:"auth_header_value"`
-	Timeout              time.Duration `yaml:"timeout"`
-	InsecureSkipVerify   bool          `yaml:"insecure_skip_verify"`
+	OrgMode              string         `yaml:"org_mode"`
+	OrgAPIURL            string         `yaml:"org_api_url"`
+	JBY                  JBYOrgConfig   `yaml:"jby"`
+	InviteMode           string         `yaml:"invite_mode"` // "hook" (default) | "jby_push"
+	JBYPush              JBYPushConfig  `yaml:"jby_push"`
+	DefaultInviteHookURL string         `yaml:"default_invite_hook_url"`
+	AllowedHookHosts     []string       `yaml:"allowed_hook_hosts"`
+	AuthHeaderName       string         `yaml:"auth_header_name"`
+	AuthHeaderValue      string         `yaml:"auth_header_value"`
+	Timeout              time.Duration  `yaml:"timeout"`
+	InsecureSkipVerify   bool           `yaml:"insecure_skip_verify"`
+}
+
+type JBYPushConfig struct {
+	SendTo    string `yaml:"send_to"`
+	SendTitle string `yaml:"send_title"`
+	SendType  string `yaml:"send_type"`
+	SendZXBM  string `yaml:"send_zxbm"`
 }
 
 type JBYOrgConfig struct {
@@ -109,6 +118,21 @@ func (c *Config) applyDefaults() {
 		}
 		if c.OA.JBY.ZXBM == "" {
 			c.OA.JBY.ZXBM = c.OA.JBY.JGBH
+		}
+	}
+	c.OA.InviteMode = strings.ToLower(strings.TrimSpace(c.OA.InviteMode))
+	if c.OA.InviteMode == "" {
+		c.OA.InviteMode = "hook"
+	}
+	if c.OA.InviteMode == "jby_push" {
+		if c.OA.JBYPush.SendTitle == "" {
+			c.OA.JBYPush.SendTitle = "视频会议"
+		}
+		if c.OA.JBYPush.SendType == "" {
+			c.OA.JBYPush.SendType = "txt"
+		}
+		if c.OA.JBYPush.SendZXBM == "" {
+			c.OA.JBYPush.SendZXBM = c.OA.JBY.ZXBM
 		}
 	}
 }

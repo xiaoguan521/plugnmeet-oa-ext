@@ -17,6 +17,16 @@ import (
 type Client interface {
 	QueryOrg(ctx context.Context, params OrgQueryParams) (*OrgQueryResult, error)
 	SendInviteHook(ctx context.Context, hookURL string, payload InviteHookPayload) error
+	SendJBYPushRemind(ctx context.Context, pushURL string, payload JBYPushRemindPayload) error
+}
+
+type JBYPushRemindPayload struct {
+	SendContent string `json:"sendContent"`
+	SendTo      string `json:"sendTo"`
+	SendTitle   string `json:"sendTitle"`
+	SendType    string `json:"sendType"`
+	SendUsers   string `json:"sendUsers"`
+	SendZXBM    string `json:"sendZxbm"`
 }
 
 type OrgQueryParams struct {
@@ -242,16 +252,71 @@ func (c *HTTPClient) SendInviteHook(ctx context.Context, hookURL string, payload
 		return fmt.Errorf("oa invite hook HTTP %d: %s", resp.StatusCode, string(respBody))
 	}
 
-	// If OA returns JSON with explicit status:false, surface the error message.
+	// If OA returns JSON with explicit status:false or success:false, surface the error message.
 	var check struct {
-		Status *bool  `json:"status"`
-		Msg    string `json:"msg"`
+		Status  *bool  `json:"status"`
+		Success *bool  `json:"success"`
+		Msg     string `json:"msg"`
 	}
-	if len(respBody) > 0 && json.Unmarshal(respBody, &check) == nil && check.Status != nil && !*check.Status {
-		if check.Msg != "" {
-			return fmt.Errorf("oa invite hook rejected: %s", check.Msg)
+	if len(respBody) > 0 && json.Unmarshal(respBody, &check) == nil {
+		if (check.Status != nil && !*check.Status) || (check.Success != nil && !*check.Success) {
+			if check.Msg != "" {
+				return fmt.Errorf("oa invite hook rejected: %s", check.Msg)
+			}
+			return errors.New("oa invite hook returned failure status")
 		}
-		return errors.New("oa invite hook returned status=false")
+	}
+
+	return nil
+}
+
+// SendJBYPushRemind sends a single-user reminder message with a direct join link
+// to pushRemindsByUserid.service.
+func (c *HTTPClient) SendJBYPushRemind(ctx context.Context, pushURL string, payload JBYPushRemindPayload) error {
+	if err := ValidateHookURL(pushURL, c.allowedHosts); err != nil {
+		return err
+	}
+
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("marshal jby push payload: %w", err)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, pushURL, bytes.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("build jby push request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	c.applyAuthHeader(req)
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("call jby push remind: %w", err)
+	}
+	defer resp.Body.Close()
+
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return fmt.Errorf("read jby push response: %w", err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("jby push remind HTTP %d: %s", resp.StatusCode, string(respBody))
+	}
+
+	unwrapped := unwrapDoubleEncodedJSON(respBody)
+	var check struct {
+		Status  *bool  `json:"status"`
+		Success *bool  `json:"success"`
+		Msg     string `json:"msg"`
+	}
+	if len(unwrapped) > 0 && json.Unmarshal(unwrapped, &check) == nil {
+		if (check.Status != nil && !*check.Status) || (check.Success != nil && !*check.Success) {
+			if check.Msg != "" {
+				return fmt.Errorf("jby push remind rejected: %s", check.Msg)
+			}
+			return errors.New("jby push remind returned failure status")
+		}
 	}
 
 	return nil

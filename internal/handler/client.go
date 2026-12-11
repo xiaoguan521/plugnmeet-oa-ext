@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -232,6 +233,11 @@ func (h *ClientHandler) HandleInvite(w http.ResponseWriter, r *http.Request) {
 		exUserID = strings.TrimSpace(req.Inviter.ExUserID)
 	}
 
+	if h.cfg.OA.InviteMode == "jby_push" {
+		h.handleInviteJBYPush(w, r, claims.RoomID, roomTitle, claims.Name, hookURL, toInvite, alreadyInRoom)
+		return
+	}
+
 	payload := oa.InviteHookPayload{
 		RoomID:      claims.RoomID,
 		RoomSID:     activeRoom.RoomInfo.SID,
@@ -262,6 +268,94 @@ func (h *ClientHandler) HandleInvite(w http.ResponseWriter, r *http.Request) {
 		"msg":    fmt.Sprintf("已成功发送 %d 条参会邀请", len(invitedIDs)),
 		"data": map[string]any{
 			"invited":         invitedIDs,
+			"already_in_room": alreadyInRoom,
+		},
+	})
+}
+
+// handleInviteJBYPush mints an individual join token per invitee and pushes a
+// direct join-link reminder via pushRemindsByUserid.service.
+func (h *ClientHandler) handleInviteJBYPush(
+	w http.ResponseWriter,
+	r *http.Request,
+	roomID, roomTitle, inviterName, pushURL string,
+	toInvite []oa.InviteeInfo,
+	alreadyInRoom []string,
+) {
+	displayTitle := strings.TrimSpace(roomTitle)
+	if displayTitle == "" {
+		if strings.TrimSpace(inviterName) != "" {
+			displayTitle = inviterName + "的视频会议"
+		} else {
+			displayTitle = "视频会议"
+		}
+	}
+
+	invitedIDs := make([]string, 0, len(toInvite))
+	failedIDs := make([]string, 0)
+	for _, u := range toInvite {
+		token, err := h.pnm.GetJoinToken(r.Context(), pnm.GetJoinTokenReq{
+			RoomID: roomID,
+			UserInfo: pnm.UserInfo{
+				Name:    u.Name,
+				UserID:  u.UserID,
+				IsAdmin: false,
+				UserMetadata: &pnm.UserMetadata{
+					ExUserID: u.UserID,
+				},
+			},
+		})
+		if err != nil {
+			log.Printf("[invite-jby] room_id=%s invitee=%s getJoinToken failed: %v", roomID, u.UserID, err)
+			failedIDs = append(failedIDs, u.UserID)
+			continue
+		}
+
+		joinURL := fmt.Sprintf("/?access_token=%s", url.QueryEscape(token))
+		if h.cfg.PlugNmeet.PublicBaseURL != "" {
+			joinURL = h.cfg.PlugNmeet.PublicBaseURL + joinURL
+		}
+
+		content := fmt.Sprintf("[%s]邀请您参加：%s，邀请有效时间10分钟，过期请联系邀请人重新下发链接。", displayTitle, joinURL)
+		err = h.oa.SendJBYPushRemind(r.Context(), pushURL, oa.JBYPushRemindPayload{
+			SendContent: content,
+			SendTo:      h.cfg.OA.JBYPush.SendTo,
+			SendTitle:   h.cfg.OA.JBYPush.SendTitle,
+			SendType:    h.cfg.OA.JBYPush.SendType,
+			SendUsers:   u.UserID,
+			SendZXBM:    h.cfg.OA.JBYPush.SendZXBM,
+		})
+		if err != nil {
+			log.Printf("[invite-jby] room_id=%s invitee=%s push=%s failed: %v", roomID, u.UserID, pushURL, err)
+			failedIDs = append(failedIDs, u.UserID)
+			continue
+		}
+		invitedIDs = append(invitedIDs, u.UserID)
+	}
+
+	if len(invitedIDs) == 0 {
+		writeJSON(w, http.StatusBadGateway, map[string]any{
+			"status": false,
+			"msg":    "发送 OA 邀请通知失败",
+			"data": map[string]any{
+				"invited":         invitedIDs,
+				"failed":          failedIDs,
+				"already_in_room": alreadyInRoom,
+			},
+		})
+		return
+	}
+
+	msg := fmt.Sprintf("已成功发送 %d 条参会邀请", len(invitedIDs))
+	if len(failedIDs) > 0 {
+		msg = fmt.Sprintf("已发送 %d 条参会邀请，%d 条发送失败", len(invitedIDs), len(failedIDs))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": true,
+		"msg":    msg,
+		"data": map[string]any{
+			"invited":         invitedIDs,
+			"failed":          failedIDs,
 			"already_in_room": alreadyInRoom,
 		},
 	})

@@ -36,6 +36,15 @@ oa:
     default_roles: ""
     default_main_deptid: ""
     default_userid: 0
+  # 邀请回调模式：
+  # - "hook"：推送人员名单给 OA 回调（不传 token，OA 收到后发中转链接现取 token）
+  # - "jby_push"：直接为每个被邀请人签发 10 分钟 token，并逐人调用 pushRemindsByUserid.service
+  invite_mode: "hook"
+  jby_push:
+    send_to: "zmd,app_02"
+    send_title: "视频会议"
+    send_type: "txt"
+    send_zxbm: "1000000001"
   # OA 邀请通知默认回调地址（建会未传 invite_hook_url 时使用）
   default_invite_hook_url: "https://oa.example.com/api/plugnmeet/invite-notify"
   # SSRF 防护：允许回调的 OA Host 白名单（支持 host 或 host:port）
