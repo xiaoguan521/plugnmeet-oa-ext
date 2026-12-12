@@ -199,7 +199,7 @@ func ExtractHookURLParams(rawURL string, allowedHosts []string) (*HookURLParams,
 				jgbh = strings.TrimSpace(vals[0])
 			}
 			q.Del(k)
-		case strings.EqualFold(k, "pt_url"):
+		case strings.EqualFold(k, "pt_url") || strings.EqualFold(k, "pturl"):
 			if rawPTURL == "" && len(vals) > 0 {
 				rawPTURL = strings.TrimSpace(vals[0])
 			}

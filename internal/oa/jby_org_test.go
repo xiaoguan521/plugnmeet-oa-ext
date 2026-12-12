@@ -289,13 +289,21 @@ func TestJBYOrgClient_DynamicPTURLOverride(t *testing.T) {
 }
 
 func TestExtractHookURLParams_CaseInsensitiveAndDynamicZXBMPriority(t *testing.T) {
-	// Case-insensitive query keys JGBH / PT_URL
+	// Case-insensitive query keys JGBH / PT_URL and camelCase ptUrl (raw host:port)
 	p, err := ExtractHookURLParams("http://oa.example.com/push.service?JGBH=1000000001&PT_URL=192.0.2.10%3A3203", nil)
 	if err != nil {
 		t.Fatalf("unexpected err: %v", err)
 	}
 	if p.CleanURL != "http://oa.example.com/push.service" || p.JGBH != "1000000001" || p.PTURL != "http://192.0.2.10:3203" {
 		t.Fatalf("case-insensitive extract failed: %+v", p)
+	}
+
+	pCamel, err := ExtractHookURLParams("http://oa.example.com/push.service?jgbh=1000000002&ptUrl=192.168.1.1:8888", nil)
+	if err != nil {
+		t.Fatalf("unexpected err for ptUrl: %v", err)
+	}
+	if pCamel.CleanURL != "http://oa.example.com/push.service" || pCamel.JGBH != "1000000002" || pCamel.PTURL != "http://192.168.1.1:8888" {
+		t.Fatalf("camelCase ptUrl extract failed: %+v", pCamel)
 	}
 
 	// Even when dynamic jgbh equals configured jgbh while configured zxbm differs,
