@@ -11,6 +11,11 @@
 | `POST /ext/client/meeting/invite` | 会议前端 | `Authorization: Bearer <会议JWT>` | 所有人可用；过滤已在会人员，回调 OA 推送邀请通知（不传 token） |
 | `GET /ext/healthz` | 健康检查 | 无 | 返回 `{"status":true,"msg":"ok"}` |
 
+## 对接文档
+
+- 精简速查版（即时建会 + 会中邀请 + 动态 `?jgbh=`）：[docs/OA-QuickStart-API.md](./docs/OA-QuickStart-API.md)
+- 完整版（含原生 18 个接口、录制、考勤与 12 类 Webhook）：[docs/plugnmeet-OA-API.md](./docs/plugnmeet-OA-API.md)
+
 ## 配置与运行
 
 复制 [config.example.yaml](./config.example.yaml) 为 `config.yaml`，按实际环境修改 `plugnmeet.*` 与 `oa.*` 后运行：
