@@ -121,6 +121,24 @@ func (h *MeetingHandler) HandleCreateMeeting(w http.ResponseWriter, r *http.Requ
 		CreatedBy:     req.Host.UserID,
 		CreatedAt:     h.now().UTC().Unix(),
 	}
+	// Preserve previously stored dynamic hook parameters on idempotent room re-creation
+	// when the repeat call omits them; newly provided non-empty values still win.
+	if hookMeta.InviteHookURL == "" || hookMeta.JGBH == "" || hookMeta.PTURL == "" || hookMeta.OAMeetingID == "" {
+		if existing, gErr := h.store.GetRoom(r.Context(), roomInfo.RoomID); gErr == nil && existing != nil {
+			if hookMeta.InviteHookURL == "" {
+				hookMeta.InviteHookURL = existing.InviteHookURL
+			}
+			if hookMeta.JGBH == "" {
+				hookMeta.JGBH = existing.JGBH
+			}
+			if hookMeta.PTURL == "" {
+				hookMeta.PTURL = existing.PTURL
+			}
+			if hookMeta.OAMeetingID == "" {
+				hookMeta.OAMeetingID = existing.OAMeetingID
+			}
+		}
+	}
 	if err := h.store.SaveRoom(r.Context(), hookMeta); err != nil {
 		log.Printf("[create] room_id=%s save redis hook meta failed: %v", req.RoomID, err)
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"status": false, "msg": "failed to persist meeting hook metadata"})

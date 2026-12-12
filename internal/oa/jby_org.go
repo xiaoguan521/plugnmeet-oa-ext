@@ -19,13 +19,14 @@ const (
 )
 
 func (c *HTTPClient) queryJBYOrg(ctx context.Context, params OrgQueryParams) (*OrgQueryResult, error) {
-	effectiveJGBH := strings.TrimSpace(params.JGBH)
-	if effectiveJGBH == "" {
-		effectiveJGBH = c.jby.JGBH
-	}
+	dynamicJGBH := strings.TrimSpace(params.JGBH)
 	ptURL := strings.TrimSpace(params.PTURL)
 	if strings.TrimSpace(params.Keyword) != "" {
-		return c.queryJBYGroupSearch(ctx, strings.TrimSpace(params.Keyword), effectiveJGBH, ptURL)
+		return c.queryJBYGroupSearch(ctx, strings.TrimSpace(params.Keyword), dynamicJGBH, ptURL)
+	}
+	effectiveJGBH := dynamicJGBH
+	if effectiveJGBH == "" {
+		effectiveJGBH = c.jby.JGBH
 	}
 	return c.queryJBYTxlcx(ctx, strings.TrimSpace(params.DeptID), effectiveJGBH, ptURL)
 }
@@ -46,6 +47,15 @@ func (c *HTTPClient) resolveJBYEndpoint(configuredURL, defaultPath, overrideBase
 	}
 	if !strings.HasPrefix(path, "/") {
 		path = "/" + path
+	}
+
+	// Avoid duplicating an application context prefix such as "/pt-web" when
+	// pt_url already includes it (e.g. "http://host:port/pt-web").
+	if baseU, bErr := url.Parse(base); bErr == nil {
+		basePath := strings.TrimRight(baseU.Path, "/")
+		if basePath != "" && (path == basePath || strings.HasPrefix(path, basePath+"/")) {
+			return baseU.Scheme + "://" + baseU.Host + path, nil
+		}
 	}
 	return base + path, nil
 }
@@ -76,7 +86,7 @@ func (c *HTTPClient) queryJBYTxlcx(ctx context.Context, deptID, jgbh, ptURL stri
 	return parseJBYTxlcxResponse(respBody)
 }
 
-func (c *HTTPClient) queryJBYGroupSearch(ctx context.Context, keyword, jgbh, ptURL string) (*OrgQueryResult, error) {
+func (c *HTTPClient) queryJBYGroupSearch(ctx context.Context, keyword, dynamicJGBH, ptURL string) (*OrgQueryResult, error) {
 	targetURL, err := c.resolveJBYEndpoint(c.jby.GroupSearchURL, defaultJBYGroupSearchPath, ptURL)
 	if err != nil {
 		return nil, fmt.Errorf("resolve group search url: %w", err)
@@ -85,17 +95,21 @@ func (c *HTTPClient) queryJBYGroupSearch(ctx context.Context, keyword, jgbh, ptU
 		return nil, errors.New("oa.jby.group_search_url is not configured")
 	}
 
+	effectiveJGBH := c.jby.JGBH
 	zxbm := c.jby.ZXBM
 	deptIDs := c.jby.DefaultDeptIDs
 	mainDeptID := c.jby.DefaultMainDeptID
-	if jgbh != "" && jgbh != c.jby.JGBH {
-		// Dynamic org code differs from configured default: scope search to the
-		// dynamic org instead of reusing another org's department IDs.
-		zxbm = jgbh
-		deptIDs = jgbh
-		mainDeptID = jgbh
+
+	if dynamicJGBH != "" {
+		// Dynamic jgbh from invite_hook_url always takes precedence over config.
+		effectiveJGBH = dynamicJGBH
+		zxbm = dynamicJGBH
+		if dynamicJGBH != c.jby.JGBH {
+			deptIDs = dynamicJGBH
+			mainDeptID = dynamicJGBH
+		}
 	} else if zxbm == "" {
-		zxbm = jgbh
+		zxbm = effectiveJGBH
 	}
 
 	reqBody := map[string]any{
@@ -110,7 +124,7 @@ func (c *HTTPClient) queryJBYGroupSearch(ctx context.Context, keyword, jgbh, ptU
 		"groupname":  keyword,
 		"zxbm":       zxbm,
 	}
-	respBody, err := c.doJBYPost(ctx, targetURL, reqBody, jgbh)
+	respBody, err := c.doJBYPost(ctx, targetURL, reqBody, effectiveJGBH)
 	if err != nil {
 		return nil, err
 	}

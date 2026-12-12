@@ -409,4 +409,24 @@ func TestDynamicJGBHFromInviteHookURL_EndToEnd(t *testing.T) {
 	if fo.pushPayloads[0].SendZXBM != "9900000001" {
 		t.Fatalf("expected sendZxbm=9900000001, got %q", fo.pushPayloads[0].SendZXBM)
 	}
+
+	// 4. Idempotent repeat create without invite_hook_url must preserve existing dynamic values
+	repeatBody := []byte(`{
+		"room_id": "oa-mtg-dyn",
+		"room_title": "动态机构测试会",
+		"host": {"user_id": "200000001", "name": "张三"}
+	}`)
+	rReq := httptest.NewRequest(http.MethodPost, "/ext/oa/meeting/create", bytes.NewReader(repeatBody))
+	rReq.Header.Set("API-KEY", cfg.PlugNmeet.APIKey)
+	rReq.Header.Set("HASH-SIGNATURE", auth.SignHMAC(cfg.PlugNmeet.Secret, repeatBody))
+	rRec := httptest.NewRecorder()
+	mh.HandleCreateMeeting(rRec, rReq)
+	if rRec.Code != http.StatusOK {
+		t.Fatalf("repeat create expected 200, got %d: %s", rRec.Code, rRec.Body.String())
+	}
+	afterRepeat, _ := st.GetRoom(context.Background(), "oa-mtg-dyn")
+	if afterRepeat == nil || afterRepeat.JGBH != "9900000001" || afterRepeat.PTURL != "http://oa.internal:3203" ||
+		afterRepeat.InviteHookURL != "http://oa.internal/PT/business/messages/pushRemindsByUserid.service" {
+		t.Fatalf("repeat create overwrote existing dynamic hook metadata: %+v", afterRepeat)
+	}
 }

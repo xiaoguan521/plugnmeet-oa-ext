@@ -191,13 +191,20 @@ func ExtractHookURLParams(rawURL string, allowedHosts []string) (*HookURLParams,
 		return nil, fmt.Errorf("invalid invite_hook_url: %w", err)
 	}
 	q := u.Query()
-	jgbh := strings.TrimSpace(q.Get("jgbh"))
-	rawPTURL := strings.TrimSpace(q.Get("pt_url"))
-	if q.Has("jgbh") {
-		q.Del("jgbh")
-	}
-	if q.Has("pt_url") {
-		q.Del("pt_url")
+	var jgbh, rawPTURL string
+	for k, vals := range q {
+		switch {
+		case strings.EqualFold(k, "jgbh"):
+			if jgbh == "" && len(vals) > 0 {
+				jgbh = strings.TrimSpace(vals[0])
+			}
+			q.Del(k)
+		case strings.EqualFold(k, "pt_url"):
+			if rawPTURL == "" && len(vals) > 0 {
+				rawPTURL = strings.TrimSpace(vals[0])
+			}
+			q.Del(k)
+		}
 	}
 	u.RawQuery = q.Encode()
 

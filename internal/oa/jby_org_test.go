@@ -277,4 +277,48 @@ func TestJBYOrgClient_DynamicPTURLOverride(t *testing.T) {
 	if len(hitPaths) != 2 || hitPaths[0] != "/pt-web/app/common/txlcx.service" || hitPaths[1] != "/pt-web/app/common/group.service" {
 		t.Fatalf("unexpected hit paths: %+v", hitPaths)
 	}
+
+	// pt_url already carrying "/pt-web" prefix must not duplicate "/pt-web/pt-web/..."
+	hitPaths = nil
+	if _, err := client.QueryOrg(context.Background(), OrgQueryParams{JGBH: "2000000002", PTURL: "http://" + hostPort + "/pt-web"}); err != nil {
+		t.Fatalf("pt_url with /pt-web prefix failed: %v", err)
+	}
+	if len(hitPaths) != 1 || hitPaths[0] != "/pt-web/app/common/txlcx.service" {
+		t.Fatalf("expected deduplicated path, got: %+v", hitPaths)
+	}
+}
+
+func TestExtractHookURLParams_CaseInsensitiveAndDynamicZXBMPriority(t *testing.T) {
+	// Case-insensitive query keys JGBH / PT_URL
+	p, err := ExtractHookURLParams("http://oa.example.com/push.service?JGBH=1000000001&PT_URL=192.0.2.10%3A3203", nil)
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if p.CleanURL != "http://oa.example.com/push.service" || p.JGBH != "1000000001" || p.PTURL != "http://192.0.2.10:3203" {
+		t.Fatalf("case-insensitive extract failed: %+v", p)
+	}
+
+	// Even when dynamic jgbh equals configured jgbh while configured zxbm differs,
+	// dynamic jgbh must override zxbm.
+	var gotZXBM string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		gotZXBM, _ = body["zxbm"].(string)
+		_, _ = w.Write([]byte(`{"success":true,"data":[[],[]]}`))
+	}))
+	defer srv.Close()
+
+	client := NewHTTPClient("", nil, "", "", 5*time.Second, false).WithJBYOrg(JBYOptions{
+		GroupSearchURL: srv.URL + "/group",
+		JGBH:           "1000000001",
+		ZXBM:           "9999999999",
+		Client:         "4",
+	})
+	if _, err := client.QueryOrg(context.Background(), OrgQueryParams{Keyword: "张", JGBH: "1000000001"}); err != nil {
+		t.Fatalf("group search failed: %v", err)
+	}
+	if gotZXBM != "1000000001" {
+		t.Fatalf("expected dynamic jgbh to take precedence for zxbm, got %q", gotZXBM)
+	}
 }
