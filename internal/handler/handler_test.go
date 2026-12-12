@@ -67,15 +67,20 @@ func (f *fakePNM) GetActiveRoomInfo(_ context.Context, _ string) (*pnm.ActiveRoo
 }
 
 type fakeOA struct {
-	orgResult    *oa.OrgQueryResult
-	lastHookURL  string
-	lastPayload  oa.InviteHookPayload
-	inviteCalled int
-	pushURLs     []string
-	pushPayloads []oa.JBYPushRemindPayload
+	orgResult       *oa.OrgQueryResult
+	lastOrgParams   oa.OrgQueryParams
+	lastHookURL     string
+	lastPayload     oa.InviteHookPayload
+	inviteCalled    int
+	pushURLs        []string
+	pushPayloads    []oa.JBYPushRemindPayload
 }
 
-func (f *fakeOA) QueryOrg(_ context.Context, _ oa.OrgQueryParams) (*oa.OrgQueryResult, error) {
+func (f *fakeOA) QueryOrg(_ context.Context, params oa.OrgQueryParams) (*oa.OrgQueryResult, error) {
+	f.lastOrgParams = params
+	if f.orgResult == nil {
+		return &oa.OrgQueryResult{Departments: []oa.Department{}, Users: []oa.OrgUser{}}, nil
+	}
 	return f.orgResult, nil
 }
 
@@ -324,5 +329,83 @@ func TestClientInvite_JBYPushMintsTokenPerUser(t *testing.T) {
 	wantSub := "https://meet.example.com/?access_token=tok-200000002"
 	if !bytes.Contains([]byte(fo.pushPayloads[0].SendContent), []byte(wantSub)) {
 		t.Fatalf("expected sendContent to contain %q, got %q", wantSub, fo.pushPayloads[0].SendContent)
+	}
+}
+
+func TestDynamicJGBHFromInviteHookURL_EndToEnd(t *testing.T) {
+	cfg := testConfig()
+	cfg.OA.InviteMode = "jby_push"
+	cfg.OA.JBYPush = config.JBYPushConfig{
+		SendTo:    "zmd,app_02",
+		SendTitle: "视频会议",
+		SendType:  "txt",
+		SendZXBM:  "1000000001",
+	}
+
+	now := time.Unix(1765422000, 0).UTC()
+	st := &memStore{}
+	fp := &fakePNM{
+		activeRoom: &pnm.ActiveRoomInfo{
+			RoomInfo: pnm.RoomInfo{RoomID: "oa-mtg-dyn", SID: "sid-dyn", RoomTitle: "动态机构测试会"},
+			Participants: []pnm.ActiveParticipant{
+				{Identity: "200000001", ExUserID: "200000001", Name: "张三"},
+			},
+		},
+	}
+	fo := &fakeOA{}
+
+	// 1. Create meeting with ?jgbh=9900000001 on invite_hook_url
+	mh := NewMeetingHandler(cfg, fp, st)
+	mh.now = func() time.Time { return now }
+	createBody := []byte(`{
+		"room_id": "oa-mtg-dyn",
+		"room_title": "动态机构测试会",
+		"invite_hook_url": "http://oa.internal/PT/business/messages/pushRemindsByUserid.service?jgbh=9900000001",
+		"host": {"user_id": "200000001", "name": "张三"}
+	}`)
+	cReq := httptest.NewRequest(http.MethodPost, "/ext/oa/meeting/create", bytes.NewReader(createBody))
+	cReq.Header.Set("API-KEY", cfg.PlugNmeet.APIKey)
+	cReq.Header.Set("HASH-SIGNATURE", auth.SignHMAC(cfg.PlugNmeet.Secret, createBody))
+	cRec := httptest.NewRecorder()
+	mh.HandleCreateMeeting(cRec, cReq)
+	if cRec.Code != http.StatusOK {
+		t.Fatalf("create expected 200, got %d: %s", cRec.Code, cRec.Body.String())
+	}
+
+	saved, _ := st.GetRoom(context.Background(), "oa-mtg-dyn")
+	if saved == nil || saved.JGBH != "9900000001" || saved.InviteHookURL != "http://oa.internal/PT/business/messages/pushRemindsByUserid.service" {
+		t.Fatalf("expected stripped url and jgbh stored, got: %+v", saved)
+	}
+
+	// 2. Query org -> must pass dynamic jgbh=9900000001
+	ch := NewClientHandler(cfg, fp, fo, st)
+	ch.now = func() time.Time { return now }
+	jwtTok := signTestJWT(cfg.PlugNmeet.Secret, cfg.PlugNmeet.APIKey, "oa-mtg-dyn", "200000001", "张三", true, now)
+
+	orgReq := httptest.NewRequest(http.MethodGet, "/ext/client/org/tree?keyword=李", nil)
+	orgReq.Header.Set("Authorization", "Bearer "+jwtTok)
+	orgRec := httptest.NewRecorder()
+	ch.HandleOrgTree(orgRec, orgReq)
+	if orgRec.Code != http.StatusOK {
+		t.Fatalf("org expected 200, got %d: %s", orgRec.Code, orgRec.Body.String())
+	}
+	if fo.lastOrgParams.JGBH != "9900000001" {
+		t.Fatalf("expected dynamic jgbh passed to QueryOrg, got %q", fo.lastOrgParams.JGBH)
+	}
+
+	// 3. Invite -> must push to stripped URL with sendZxbm=9900000001
+	invBody := []byte(`{"invitees":[{"user_id":"200000002","name":"李四"}]}`)
+	invReq := httptest.NewRequest(http.MethodPost, "/ext/client/meeting/invite", bytes.NewReader(invBody))
+	invReq.Header.Set("Authorization", "Bearer "+jwtTok)
+	invRec := httptest.NewRecorder()
+	ch.HandleInvite(invRec, invReq)
+	if invRec.Code != http.StatusOK {
+		t.Fatalf("invite expected 200, got %d: %s", invRec.Code, invRec.Body.String())
+	}
+	if len(fo.pushURLs) != 1 || fo.pushURLs[0] != "http://oa.internal/PT/business/messages/pushRemindsByUserid.service" {
+		t.Fatalf("unexpected pushURLs: %+v", fo.pushURLs)
+	}
+	if fo.pushPayloads[0].SendZXBM != "9900000001" {
+		t.Fatalf("expected sendZxbm=9900000001, got %q", fo.pushPayloads[0].SendZXBM)
 	}
 }

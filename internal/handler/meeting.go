@@ -105,11 +105,18 @@ func (h *MeetingHandler) HandleCreateMeeting(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	cleanHookURL, roomJGBH, err := oa.ExtractJGBHFromHookURL(req.InviteHookURL)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"status": false, "msg": err.Error()})
+		return
+	}
+
 	hookMeta := store.RoomHookMeta{
 		RoomID:        roomInfo.RoomID,
 		OAMeetingID:   strings.TrimSpace(req.OAMeetingID),
 		RoomTitle:     req.RoomTitle,
-		InviteHookURL: strings.TrimSpace(req.InviteHookURL),
+		InviteHookURL: cleanHookURL,
+		JGBH:          roomJGBH,
 		CreatedBy:     req.Host.UserID,
 		CreatedAt:     h.now().UTC().Unix(),
 	}

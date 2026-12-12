@@ -33,6 +33,7 @@ type OrgQueryParams struct {
 	OperatorUserID string
 	DeptID         string
 	Keyword        string
+	JGBH           string
 }
 
 type Department struct {
@@ -167,6 +168,26 @@ func ValidateHookURL(rawURL string, allowedHosts []string) error {
 		}
 	}
 	return fmt.Errorf("hook host %q is not in allowed_hook_hosts", u.Host)
+}
+
+// ExtractJGBHFromHookURL extracts the optional "jgbh" query parameter from an
+// invite_hook_url and returns the URL with "jgbh" stripped alongside the value.
+func ExtractJGBHFromHookURL(rawURL string) (cleanURL string, jgbh string, err error) {
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" {
+		return "", "", nil
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return "", "", fmt.Errorf("invalid invite_hook_url: %w", err)
+	}
+	q := u.Query()
+	jgbh = strings.TrimSpace(q.Get("jgbh"))
+	if q.Has("jgbh") {
+		q.Del("jgbh")
+		u.RawQuery = q.Encode()
+	}
+	return u.String(), jgbh, nil
 }
 
 func (c *HTTPClient) QueryOrg(ctx context.Context, params OrgQueryParams) (*OrgQueryResult, error) {

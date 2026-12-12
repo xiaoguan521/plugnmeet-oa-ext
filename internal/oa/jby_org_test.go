@@ -131,3 +131,80 @@ func TestUnwrapDoubleEncodedJSON(t *testing.T) {
 		t.Fatalf("expected empty users, got %d", len(res.Users))
 	}
 }
+
+func TestExtractJGBHFromHookURL(t *testing.T) {
+	clean, jgbh, err := ExtractJGBHFromHookURL("http://oa.example.com/push.service?jgbh=2000000002")
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if clean != "http://oa.example.com/push.service" || jgbh != "2000000002" {
+		t.Fatalf("got clean=%q jgbh=%q", clean, jgbh)
+	}
+
+	clean, jgbh, err = ExtractJGBHFromHookURL("http://oa.example.com/push.service?foo=1&jgbh=2000000002&bar=2")
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if clean != "http://oa.example.com/push.service?bar=2&foo=1" || jgbh != "2000000002" {
+		t.Fatalf("got clean=%q jgbh=%q", clean, jgbh)
+	}
+
+	clean, jgbh, err = ExtractJGBHFromHookURL("http://oa.example.com/push.service")
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if clean != "http://oa.example.com/push.service" || jgbh != "" {
+		t.Fatalf("got clean=%q jgbh=%q", clean, jgbh)
+	}
+}
+
+func TestJBYOrgClient_DynamicJGBHOverride(t *testing.T) {
+	var txlcxHeaderJGBH string
+	var txlcxBody map[string]any
+	var searchHeaderJGBH string
+	var searchBody map[string]any
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/txlcx":
+			txlcxHeaderJGBH = r.Header.Get("jgbh")
+			_ = json.NewDecoder(r.Body).Decode(&txlcxBody)
+			_, _ = w.Write([]byte(`{"success":true,"ryxx":[],"bmxx":[],"jgxx":[]}`))
+		case "/group":
+			searchHeaderJGBH = r.Header.Get("jgbh")
+			_ = json.NewDecoder(r.Body).Decode(&searchBody)
+			_, _ = w.Write([]byte(`{"success":true,"data":[[],[]]}`))
+		}
+	}))
+	defer srv.Close()
+
+	client := NewHTTPClient("", nil, "", "", 5*time.Second, false).WithJBYOrg(JBYOptions{
+		TxlcxURL:          srv.URL + "/txlcx",
+		GroupSearchURL:    srv.URL + "/group",
+		JGBH:              "1000000001",
+		ZXBM:              "1000000001",
+		Client:            "4",
+		Channel:           "zmd",
+		FFBM:              "14",
+		DefaultDeptIDs:    "10000000010101",
+		DefaultRoles:      "100,200",
+		DefaultMainDeptID: "10000000010101",
+		DefaultUserID:     200000099,
+	})
+
+	// Dynamic jgbh different from configured default
+	if _, err := client.QueryOrg(context.Background(), OrgQueryParams{JGBH: "2000000002"}); err != nil {
+		t.Fatalf("dynamic txlcx failed: %v", err)
+	}
+	if txlcxHeaderJGBH != "2000000002" || txlcxBody["jgbh"] != "2000000002" || txlcxBody["deptid"] != "2000000002" {
+		t.Fatalf("txlcx did not apply dynamic jgbh: hdr=%q body=%+v", txlcxHeaderJGBH, txlcxBody)
+	}
+
+	if _, err := client.QueryOrg(context.Background(), OrgQueryParams{Keyword: "张", JGBH: "2000000002"}); err != nil {
+		t.Fatalf("dynamic group search failed: %v", err)
+	}
+	if searchHeaderJGBH != "2000000002" || searchBody["zxbm"] != "2000000002" ||
+		searchBody["deptids"] != "2000000002" || searchBody["mainDeptid"] != "2000000002" {
+		t.Fatalf("group search did not apply dynamic jgbh: hdr=%q body=%+v", searchHeaderJGBH, searchBody)
+	}
+}

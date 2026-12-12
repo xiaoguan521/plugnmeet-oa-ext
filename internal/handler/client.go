@@ -74,10 +74,18 @@ func (h *ClientHandler) HandleOrgTree(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	roomJGBH := ""
+	if roomMeta, mErr := h.store.GetRoom(r.Context(), claims.RoomID); mErr != nil {
+		log.Printf("[org] room_id=%s read redis hook meta failed, falling back to config default: %v", claims.RoomID, mErr)
+	} else if roomMeta != nil {
+		roomJGBH = strings.TrimSpace(roomMeta.JGBH)
+	}
+
 	orgRes, err := h.oa.QueryOrg(r.Context(), oa.OrgQueryParams{
 		OperatorUserID: claims.UserID,
 		DeptID:         strings.TrimSpace(r.URL.Query().Get("dept_id")),
 		Keyword:        strings.TrimSpace(r.URL.Query().Get("keyword")),
+		JGBH:           roomJGBH,
 	})
 	if err != nil {
 		log.Printf("[org] room_id=%s user_id=%s query OA org failed: %v", claims.RoomID, claims.UserID, err)
@@ -204,12 +212,14 @@ func (h *ClientHandler) HandleInvite(w http.ResponseWriter, r *http.Request) {
 
 	hookURL := strings.TrimSpace(h.cfg.OA.DefaultInviteHookURL)
 	oaMeetingID := ""
+	roomJGBH := ""
 	roomTitle := activeRoom.RoomInfo.RoomTitle
 	if roomMeta != nil {
 		if roomMeta.InviteHookURL != "" {
 			hookURL = roomMeta.InviteHookURL
 		}
 		oaMeetingID = roomMeta.OAMeetingID
+		roomJGBH = strings.TrimSpace(roomMeta.JGBH)
 		if roomTitle == "" {
 			roomTitle = roomMeta.RoomTitle
 		}
@@ -234,7 +244,7 @@ func (h *ClientHandler) HandleInvite(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if h.cfg.OA.InviteMode == "jby_push" {
-		h.handleInviteJBYPush(w, r, claims.RoomID, roomTitle, claims.Name, hookURL, toInvite, alreadyInRoom)
+		h.handleInviteJBYPush(w, r, claims.RoomID, roomTitle, claims.Name, hookURL, roomJGBH, toInvite, alreadyInRoom)
 		return
 	}
 
@@ -278,7 +288,7 @@ func (h *ClientHandler) HandleInvite(w http.ResponseWriter, r *http.Request) {
 func (h *ClientHandler) handleInviteJBYPush(
 	w http.ResponseWriter,
 	r *http.Request,
-	roomID, roomTitle, inviterName, pushURL string,
+	roomID, roomTitle, inviterName, pushURL, roomJGBH string,
 	toInvite []oa.InviteeInfo,
 	alreadyInRoom []string,
 ) {
@@ -289,6 +299,11 @@ func (h *ClientHandler) handleInviteJBYPush(
 		} else {
 			displayTitle = "视频会议"
 		}
+	}
+
+	sendZXBM := strings.TrimSpace(roomJGBH)
+	if sendZXBM == "" {
+		sendZXBM = h.cfg.OA.JBYPush.SendZXBM
 	}
 
 	invitedIDs := make([]string, 0, len(toInvite))
@@ -323,7 +338,7 @@ func (h *ClientHandler) handleInviteJBYPush(
 			SendTitle:   h.cfg.OA.JBYPush.SendTitle,
 			SendType:    h.cfg.OA.JBYPush.SendType,
 			SendUsers:   u.UserID,
-			SendZXBM:    h.cfg.OA.JBYPush.SendZXBM,
+			SendZXBM:    sendZXBM,
 		})
 		if err != nil {
 			log.Printf("[invite-jby] room_id=%s invitee=%s push=%s failed: %v", roomID, u.UserID, pushURL, err)

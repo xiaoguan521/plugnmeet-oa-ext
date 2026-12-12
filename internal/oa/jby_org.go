@@ -13,59 +13,76 @@ import (
 )
 
 func (c *HTTPClient) queryJBYOrg(ctx context.Context, params OrgQueryParams) (*OrgQueryResult, error) {
-	if strings.TrimSpace(params.Keyword) != "" {
-		return c.queryJBYGroupSearch(ctx, strings.TrimSpace(params.Keyword))
+	effectiveJGBH := strings.TrimSpace(params.JGBH)
+	if effectiveJGBH == "" {
+		effectiveJGBH = c.jby.JGBH
 	}
-	return c.queryJBYTxlcx(ctx, strings.TrimSpace(params.DeptID))
+	if strings.TrimSpace(params.Keyword) != "" {
+		return c.queryJBYGroupSearch(ctx, strings.TrimSpace(params.Keyword), effectiveJGBH)
+	}
+	return c.queryJBYTxlcx(ctx, strings.TrimSpace(params.DeptID), effectiveJGBH)
 }
 
-func (c *HTTPClient) queryJBYTxlcx(ctx context.Context, deptID string) (*OrgQueryResult, error) {
+func (c *HTTPClient) queryJBYTxlcx(ctx context.Context, deptID, jgbh string) (*OrgQueryResult, error) {
 	if c.jby.TxlcxURL == "" {
 		return nil, errors.New("oa.jby.txlcx_url is not configured")
 	}
 	if deptID == "" {
-		deptID = c.jby.JGBH
+		deptID = jgbh
 	}
 
 	reqBody := map[string]string{
-		"jgbh":       c.jby.JGBH,
+		"jgbh":       jgbh,
 		"deptid":     deptID,
 		"deptids":    "",
 		"roles":      "",
 		"mainDeptid": "",
 	}
-	respBody, err := c.doJBYPost(ctx, c.jby.TxlcxURL, reqBody)
+	respBody, err := c.doJBYPost(ctx, c.jby.TxlcxURL, reqBody, jgbh)
 	if err != nil {
 		return nil, err
 	}
 	return parseJBYTxlcxResponse(respBody)
 }
 
-func (c *HTTPClient) queryJBYGroupSearch(ctx context.Context, keyword string) (*OrgQueryResult, error) {
+func (c *HTTPClient) queryJBYGroupSearch(ctx context.Context, keyword, jgbh string) (*OrgQueryResult, error) {
 	if c.jby.GroupSearchURL == "" {
 		return nil, errors.New("oa.jby.group_search_url is not configured")
+	}
+
+	zxbm := c.jby.ZXBM
+	deptIDs := c.jby.DefaultDeptIDs
+	mainDeptID := c.jby.DefaultMainDeptID
+	if jgbh != "" && jgbh != c.jby.JGBH {
+		// Dynamic org code differs from configured default: scope search to the
+		// dynamic org instead of reusing another org's department IDs.
+		zxbm = jgbh
+		deptIDs = jgbh
+		mainDeptID = jgbh
+	} else if zxbm == "" {
+		zxbm = jgbh
 	}
 
 	reqBody := map[string]any{
 		"robotBz":    true,
 		"channel":    c.jby.Channel,
-		"deptids":    c.jby.DefaultDeptIDs,
+		"deptids":    deptIDs,
 		"roles":      c.jby.DefaultRoles,
-		"mainDeptid": c.jby.DefaultMainDeptID,
+		"mainDeptid": mainDeptID,
 		"userid":     c.jby.DefaultUserID,
 		"ffbm":       c.jby.FFBM,
 		"xingming":   keyword,
 		"groupname":  keyword,
-		"zxbm":       c.jby.ZXBM,
+		"zxbm":       zxbm,
 	}
-	respBody, err := c.doJBYPost(ctx, c.jby.GroupSearchURL, reqBody)
+	respBody, err := c.doJBYPost(ctx, c.jby.GroupSearchURL, reqBody, jgbh)
 	if err != nil {
 		return nil, err
 	}
 	return parseJBYGroupSearchResponse(respBody)
 }
 
-func (c *HTTPClient) doJBYPost(ctx context.Context, targetURL string, payload any) ([]byte, error) {
+func (c *HTTPClient) doJBYPost(ctx context.Context, targetURL string, payload any, jgbh string) ([]byte, error) {
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return nil, fmt.Errorf("marshal jby request: %w", err)
@@ -76,8 +93,8 @@ func (c *HTTPClient) doJBYPost(ctx context.Context, targetURL string, payload an
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	if c.jby.JGBH != "" {
-		req.Header.Set("jgbh", c.jby.JGBH)
+	if jgbh != "" {
+		req.Header.Set("jgbh", jgbh)
 	}
 	if c.jby.Client != "" {
 		req.Header.Set("client", c.jby.Client)
