@@ -354,13 +354,13 @@ func TestDynamicJGBHFromInviteHookURL_EndToEnd(t *testing.T) {
 	}
 	fo := &fakeOA{}
 
-	// 1. Create meeting with ?jgbh=9900000001 on invite_hook_url
+	// 1. Create meeting with ?jgbh=9900000001&pt_url=oa.internal%3A3203 on invite_hook_url
 	mh := NewMeetingHandler(cfg, fp, st)
 	mh.now = func() time.Time { return now }
 	createBody := []byte(`{
 		"room_id": "oa-mtg-dyn",
 		"room_title": "动态机构测试会",
-		"invite_hook_url": "http://oa.internal/PT/business/messages/pushRemindsByUserid.service?jgbh=9900000001",
+		"invite_hook_url": "http://oa.internal/PT/business/messages/pushRemindsByUserid.service?jgbh=9900000001&pt_url=oa.internal%3A3203",
 		"host": {"user_id": "200000001", "name": "张三"}
 	}`)
 	cReq := httptest.NewRequest(http.MethodPost, "/ext/oa/meeting/create", bytes.NewReader(createBody))
@@ -373,11 +373,12 @@ func TestDynamicJGBHFromInviteHookURL_EndToEnd(t *testing.T) {
 	}
 
 	saved, _ := st.GetRoom(context.Background(), "oa-mtg-dyn")
-	if saved == nil || saved.JGBH != "9900000001" || saved.InviteHookURL != "http://oa.internal/PT/business/messages/pushRemindsByUserid.service" {
-		t.Fatalf("expected stripped url and jgbh stored, got: %+v", saved)
+	if saved == nil || saved.JGBH != "9900000001" || saved.PTURL != "http://oa.internal:3203" ||
+		saved.InviteHookURL != "http://oa.internal/PT/business/messages/pushRemindsByUserid.service" {
+		t.Fatalf("expected stripped url, jgbh and pt_url stored, got: %+v", saved)
 	}
 
-	// 2. Query org -> must pass dynamic jgbh=9900000001
+	// 2. Query org -> must pass dynamic jgbh=9900000001 and pt_url=http://oa.internal:3203
 	ch := NewClientHandler(cfg, fp, fo, st)
 	ch.now = func() time.Time { return now }
 	jwtTok := signTestJWT(cfg.PlugNmeet.Secret, cfg.PlugNmeet.APIKey, "oa-mtg-dyn", "200000001", "张三", true, now)
@@ -389,8 +390,8 @@ func TestDynamicJGBHFromInviteHookURL_EndToEnd(t *testing.T) {
 	if orgRec.Code != http.StatusOK {
 		t.Fatalf("org expected 200, got %d: %s", orgRec.Code, orgRec.Body.String())
 	}
-	if fo.lastOrgParams.JGBH != "9900000001" {
-		t.Fatalf("expected dynamic jgbh passed to QueryOrg, got %q", fo.lastOrgParams.JGBH)
+	if fo.lastOrgParams.JGBH != "9900000001" || fo.lastOrgParams.PTURL != "http://oa.internal:3203" {
+		t.Fatalf("expected dynamic jgbh & pt_url passed to QueryOrg, got %+v", fo.lastOrgParams)
 	}
 
 	// 3. Invite -> must push to stripped URL with sendZxbm=9900000001

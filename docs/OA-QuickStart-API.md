@@ -78,7 +78,7 @@ SIG=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac "$SECRET" | awk '{print $
 | `enable_cloud_recording` | `bool` | 否 | 允许云录制（默认 `false`） |
 | `auto_cloud_recording` | `bool` | 否 | 进房自动云录制（默认 `false`） |
 | `webhook_url` | `string` | 否 | **原生房间/录制事件**回调地址（见主文档第 3 章） |
-| `invite_hook_url` | `string` | 否 | **会中邀请通知**回调地址（不传用默认配置；Host 须在白名单内）。**支持在末尾追加 `?jgbh=<机构编号>` 动态指定本场会议的机构编号**（如 `http://.../pushRemindsByUserid.service?jgbh=1000000001`），后续本场会议的通讯录查询、模糊搜索和邀请通知推送均自动使用该机构编号；未传时使用服务端配置兜底 |
+| `invite_hook_url` | `string` | 否 | **会中邀请通知**回调地址（不传用默认配置；Host 须在白名单内）。**支持在末尾追加 `?jgbh=<机构编号>&pt_url=<平台地址>`**（`pt_url` 建议做 URL 编码，如 `http://.../pushRemindsByUserid.service?jgbh=1000000001&pt_url=oa.example.com%3A32033` 或带 `http://`/`https://` 编码值）：`jgbh` 自动用于本场会议的通讯录、模糊搜索与邀请通知推送；`pt_url` 自动替换本场会议调用通讯录与模糊搜索接口的 IP/端口（保留原路径）；两个参数在回调推送接口时会自动剥离，未传项均由服务端配置兜底 |
 | `logout_url` | `string` | 否 | 退会后跳转地址 |
 | `host.user_id` | `string` | 是 | 发起人唯一 ID（`^[a-zA-Z0-9-_]+$`） |
 | `host.ex_user_id` | `string` | 否 | 发起人 OA 工号（不传默认等于 `host.user_id`） |

@@ -208,3 +208,73 @@ func TestJBYOrgClient_DynamicJGBHOverride(t *testing.T) {
 		t.Fatalf("group search did not apply dynamic jgbh: hdr=%q body=%+v", searchHeaderJGBH, searchBody)
 	}
 }
+
+func TestExtractHookURLParams_EncodedPTURL(t *testing.T) {
+	// URL-encoded host:port
+	p, err := ExtractHookURLParams("http://oa.example.com/push.service?jgbh=2000000002&pt_url=192.0.2.10%3A3203&keep=1", nil)
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if p.CleanURL != "http://oa.example.com/push.service?keep=1" || p.JGBH != "2000000002" || p.PTURL != "http://192.0.2.10:3203" {
+		t.Fatalf("unexpected params: %+v", p)
+	}
+
+	// URL-encoded full https URL with trailing slash
+	p2, err := ExtractHookURLParams("http://oa.example.com/push.service?pt_url=https%3A%2F%2Foa.example.com%3A8443%2F", []string{"oa.example.com"})
+	if err != nil {
+		t.Fatalf("unexpected err for https pt_url: %v", err)
+	}
+	if p2.CleanURL != "http://oa.example.com/push.service" || p2.PTURL != "https://oa.example.com:8443" {
+		t.Fatalf("unexpected https params: %+v", p2)
+	}
+
+	// Disallowed host rejected by allowlist
+	if _, err := ExtractHookURLParams("http://oa.example.com/push.service?pt_url=evil.example.com%3A80", []string{"oa.example.com"}); err == nil {
+		t.Fatal("expected disallowed pt_url host rejected")
+	}
+}
+
+func TestJBYOrgClient_DynamicPTURLOverride(t *testing.T) {
+	var hitPaths []string
+	dynSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hitPaths = append(hitPaths, r.URL.Path)
+		switch r.URL.Path {
+		case "/pt-web/app/common/txlcx.service":
+			_, _ = w.Write([]byte(`{"success":true,"ryxx":[{"ryxx":[{"personid":"200000088","xingming":"赵六","zbmMc":"测试部"}]}],"bmxx":[],"jgxx":[]}`))
+		case "/pt-web/app/common/group.service":
+			_, _ = w.Write([]byte(`{"success":true,"data":[[{"userid":200000088,"xingming":"赵六","deptFullName":"测试部"}],[]]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer dynSrv.Close()
+
+	// Configured URLs point to an unreachable port; dynamic PTURL must override them.
+	client := NewHTTPClient("", nil, "", "", 5*time.Second, false).WithJBYOrg(JBYOptions{
+		TxlcxURL:       "http://127.0.0.1:1/pt-web/app/common/txlcx.service",
+		GroupSearchURL: "http://127.0.0.1:1/pt-web/app/common/group.service",
+		JGBH:           "1000000001",
+		Client:         "4",
+	})
+
+	// Pass host:port without scheme to mimic ?pt_url=127.0.0.1:xxxxx
+	hostPort := dynSrv.Listener.Addr().String()
+	res1, err := client.QueryOrg(context.Background(), OrgQueryParams{JGBH: "2000000002", PTURL: hostPort})
+	if err != nil {
+		t.Fatalf("dynamic pt_url txlcx failed: %v", err)
+	}
+	if len(res1.Users) != 1 || res1.Users[0].UserID != "200000088" {
+		t.Fatalf("unexpected txlcx users: %+v", res1.Users)
+	}
+
+	res2, err := client.QueryOrg(context.Background(), OrgQueryParams{Keyword: "赵", JGBH: "2000000002", PTURL: hostPort})
+	if err != nil {
+		t.Fatalf("dynamic pt_url group search failed: %v", err)
+	}
+	if len(res2.Users) != 1 || res2.Users[0].UserID != "200000088" {
+		t.Fatalf("unexpected group users: %+v", res2.Users)
+	}
+	if len(hitPaths) != 2 || hitPaths[0] != "/pt-web/app/common/txlcx.service" || hitPaths[1] != "/pt-web/app/common/group.service" {
+		t.Fatalf("unexpected hit paths: %+v", hitPaths)
+	}
+}

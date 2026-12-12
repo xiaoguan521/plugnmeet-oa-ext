@@ -8,8 +8,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
+)
+
+const (
+	defaultJBYTxlcxPath       = "/pt-web/app/common/txlcx.service"
+	defaultJBYGroupSearchPath = "/pt-web/app/common/group.service"
 )
 
 func (c *HTTPClient) queryJBYOrg(ctx context.Context, params OrgQueryParams) (*OrgQueryResult, error) {
@@ -17,14 +23,39 @@ func (c *HTTPClient) queryJBYOrg(ctx context.Context, params OrgQueryParams) (*O
 	if effectiveJGBH == "" {
 		effectiveJGBH = c.jby.JGBH
 	}
+	ptURL := strings.TrimSpace(params.PTURL)
 	if strings.TrimSpace(params.Keyword) != "" {
-		return c.queryJBYGroupSearch(ctx, strings.TrimSpace(params.Keyword), effectiveJGBH)
+		return c.queryJBYGroupSearch(ctx, strings.TrimSpace(params.Keyword), effectiveJGBH, ptURL)
 	}
-	return c.queryJBYTxlcx(ctx, strings.TrimSpace(params.DeptID), effectiveJGBH)
+	return c.queryJBYTxlcx(ctx, strings.TrimSpace(params.DeptID), effectiveJGBH, ptURL)
 }
 
-func (c *HTTPClient) queryJBYTxlcx(ctx context.Context, deptID, jgbh string) (*OrgQueryResult, error) {
-	if c.jby.TxlcxURL == "" {
+func (c *HTTPClient) resolveJBYEndpoint(configuredURL, defaultPath, overrideBase string) (string, error) {
+	if strings.TrimSpace(overrideBase) == "" {
+		return strings.TrimSpace(configuredURL), nil
+	}
+	base, err := NormalizeBaseURL(overrideBase, c.allowedHosts)
+	if err != nil {
+		return "", err
+	}
+	path := defaultPath
+	if configuredURL != "" {
+		if u, pErr := url.Parse(configuredURL); pErr == nil && u.Path != "" {
+			path = u.Path
+		}
+	}
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	return base + path, nil
+}
+
+func (c *HTTPClient) queryJBYTxlcx(ctx context.Context, deptID, jgbh, ptURL string) (*OrgQueryResult, error) {
+	targetURL, err := c.resolveJBYEndpoint(c.jby.TxlcxURL, defaultJBYTxlcxPath, ptURL)
+	if err != nil {
+		return nil, fmt.Errorf("resolve txlcx url: %w", err)
+	}
+	if targetURL == "" {
 		return nil, errors.New("oa.jby.txlcx_url is not configured")
 	}
 	if deptID == "" {
@@ -38,15 +69,19 @@ func (c *HTTPClient) queryJBYTxlcx(ctx context.Context, deptID, jgbh string) (*O
 		"roles":      "",
 		"mainDeptid": "",
 	}
-	respBody, err := c.doJBYPost(ctx, c.jby.TxlcxURL, reqBody, jgbh)
+	respBody, err := c.doJBYPost(ctx, targetURL, reqBody, jgbh)
 	if err != nil {
 		return nil, err
 	}
 	return parseJBYTxlcxResponse(respBody)
 }
 
-func (c *HTTPClient) queryJBYGroupSearch(ctx context.Context, keyword, jgbh string) (*OrgQueryResult, error) {
-	if c.jby.GroupSearchURL == "" {
+func (c *HTTPClient) queryJBYGroupSearch(ctx context.Context, keyword, jgbh, ptURL string) (*OrgQueryResult, error) {
+	targetURL, err := c.resolveJBYEndpoint(c.jby.GroupSearchURL, defaultJBYGroupSearchPath, ptURL)
+	if err != nil {
+		return nil, fmt.Errorf("resolve group search url: %w", err)
+	}
+	if targetURL == "" {
 		return nil, errors.New("oa.jby.group_search_url is not configured")
 	}
 
@@ -75,7 +110,7 @@ func (c *HTTPClient) queryJBYGroupSearch(ctx context.Context, keyword, jgbh stri
 		"groupname":  keyword,
 		"zxbm":       zxbm,
 	}
-	respBody, err := c.doJBYPost(ctx, c.jby.GroupSearchURL, reqBody, jgbh)
+	respBody, err := c.doJBYPost(ctx, targetURL, reqBody, jgbh)
 	if err != nil {
 		return nil, err
 	}

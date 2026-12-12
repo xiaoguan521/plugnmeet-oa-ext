@@ -97,6 +97,12 @@ func (h *MeetingHandler) HandleCreateMeeting(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	hookParams, err := oa.ExtractHookURLParams(req.InviteHookURL, h.cfg.OA.AllowedHookHosts)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"status": false, "msg": err.Error()})
+		return
+	}
+
 	pnmReq := buildPNMCreateReq(&req)
 	roomInfo, err := h.pnm.CreateRoom(r.Context(), pnmReq)
 	if err != nil {
@@ -105,18 +111,13 @@ func (h *MeetingHandler) HandleCreateMeeting(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	cleanHookURL, roomJGBH, err := oa.ExtractJGBHFromHookURL(req.InviteHookURL)
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"status": false, "msg": err.Error()})
-		return
-	}
-
 	hookMeta := store.RoomHookMeta{
 		RoomID:        roomInfo.RoomID,
 		OAMeetingID:   strings.TrimSpace(req.OAMeetingID),
 		RoomTitle:     req.RoomTitle,
-		InviteHookURL: cleanHookURL,
-		JGBH:          roomJGBH,
+		InviteHookURL: hookParams.CleanURL,
+		JGBH:          hookParams.JGBH,
+		PTURL:         hookParams.PTURL,
 		CreatedBy:     req.Host.UserID,
 		CreatedAt:     h.now().UTC().Unix(),
 	}
@@ -153,8 +154,8 @@ func (h *MeetingHandler) HandleCreateMeeting(w http.ResponseWriter, r *http.Requ
 		joinURL = h.cfg.PlugNmeet.PublicBaseURL + joinURL
 	}
 
-	log.Printf("[create] ok room_id=%s oa_meeting_id=%s raw_invite_hook_url=%q invite_hook_url=%q jgbh=%q",
-		roomInfo.RoomID, hookMeta.OAMeetingID, strings.TrimSpace(req.InviteHookURL), hookMeta.InviteHookURL, hookMeta.JGBH)
+	log.Printf("[create] ok room_id=%s oa_meeting_id=%s raw_invite_hook_url=%q invite_hook_url=%q jgbh=%q pt_url=%q",
+		roomInfo.RoomID, hookMeta.OAMeetingID, strings.TrimSpace(req.InviteHookURL), hookMeta.InviteHookURL, hookMeta.JGBH, hookMeta.PTURL)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status": true,

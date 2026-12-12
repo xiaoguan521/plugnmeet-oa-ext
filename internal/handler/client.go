@@ -75,10 +75,12 @@ func (h *ClientHandler) HandleOrgTree(w http.ResponseWriter, r *http.Request) {
 	}
 
 	roomJGBH := ""
+	roomPTURL := ""
 	if roomMeta, mErr := h.store.GetRoom(r.Context(), claims.RoomID); mErr != nil {
 		log.Printf("[org] room_id=%s read redis hook meta failed, falling back to config default: %v", claims.RoomID, mErr)
 	} else if roomMeta != nil {
 		roomJGBH = strings.TrimSpace(roomMeta.JGBH)
+		roomPTURL = strings.TrimSpace(roomMeta.PTURL)
 	}
 
 	deptID := strings.TrimSpace(r.URL.Query().Get("dept_id"))
@@ -89,9 +91,10 @@ func (h *ClientHandler) HandleOrgTree(w http.ResponseWriter, r *http.Request) {
 		DeptID:         deptID,
 		Keyword:        keyword,
 		JGBH:           roomJGBH,
+		PTURL:          roomPTURL,
 	})
 	if err != nil {
-		log.Printf("[org] room_id=%s user_id=%s jgbh=%q query OA org failed: %v", claims.RoomID, claims.UserID, roomJGBH, err)
+		log.Printf("[org] room_id=%s user_id=%s jgbh=%q pt_url=%q query OA org failed: %v", claims.RoomID, claims.UserID, roomJGBH, roomPTURL, err)
 		writeJSON(w, http.StatusBadGateway, map[string]any{"status": false, "msg": "获取组织架构失败"})
 		return
 	}
@@ -104,8 +107,12 @@ func (h *ClientHandler) HandleOrgTree(w http.ResponseWriter, r *http.Request) {
 	if effectiveJGBH == "" && h.cfg.OA.OrgMode == "jby" {
 		effectiveJGBH = h.cfg.OA.JBY.JGBH + "(default)"
 	}
-	log.Printf("[org] ok room_id=%s user_id=%s dept_id=%q keyword=%q jgbh=%s users=%d depts=%d",
-		claims.RoomID, claims.UserID, deptID, keyword, effectiveJGBH, len(orgRes.Users), len(orgRes.Departments))
+	effectivePTURL := roomPTURL
+	if effectivePTURL == "" {
+		effectivePTURL = "default"
+	}
+	log.Printf("[org] ok room_id=%s user_id=%s dept_id=%q keyword=%q jgbh=%s pt_url=%s users=%d depts=%d",
+		claims.RoomID, claims.UserID, deptID, keyword, effectiveJGBH, effectivePTURL, len(orgRes.Users), len(orgRes.Departments))
 
 	// Top-level "users" directly matches plugNmeet-client inviteService.ts normalizeCandidates().
 	writeJSON(w, http.StatusOK, map[string]any{

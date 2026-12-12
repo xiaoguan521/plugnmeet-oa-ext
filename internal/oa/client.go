@@ -34,6 +34,7 @@ type OrgQueryParams struct {
 	DeptID         string
 	Keyword        string
 	JGBH           string
+	PTURL          string
 }
 
 type Department struct {
@@ -170,24 +171,81 @@ func ValidateHookURL(rawURL string, allowedHosts []string) error {
 	return fmt.Errorf("hook host %q is not in allowed_hook_hosts", u.Host)
 }
 
-// ExtractJGBHFromHookURL extracts the optional "jgbh" query parameter from an
-// invite_hook_url and returns the URL with "jgbh" stripped alongside the value.
-func ExtractJGBHFromHookURL(rawURL string) (cleanURL string, jgbh string, err error) {
+// HookURLParams holds optional dynamic parameters extracted from invite_hook_url.
+type HookURLParams struct {
+	CleanURL string
+	JGBH     string
+	PTURL    string
+}
+
+// ExtractHookURLParams extracts optional "jgbh" and "pt_url" query parameters
+// (automatically URL-decoded by net/url) from invite_hook_url, validates and
+// normalizes pt_url, and returns the URL with those two parameters stripped.
+func ExtractHookURLParams(rawURL string, allowedHosts []string) (*HookURLParams, error) {
 	rawURL = strings.TrimSpace(rawURL)
 	if rawURL == "" {
-		return "", "", nil
+		return &HookURLParams{}, nil
 	}
 	u, err := url.Parse(rawURL)
 	if err != nil {
-		return "", "", fmt.Errorf("invalid invite_hook_url: %w", err)
+		return nil, fmt.Errorf("invalid invite_hook_url: %w", err)
 	}
 	q := u.Query()
-	jgbh = strings.TrimSpace(q.Get("jgbh"))
+	jgbh := strings.TrimSpace(q.Get("jgbh"))
+	rawPTURL := strings.TrimSpace(q.Get("pt_url"))
 	if q.Has("jgbh") {
 		q.Del("jgbh")
-		u.RawQuery = q.Encode()
 	}
-	return u.String(), jgbh, nil
+	if q.Has("pt_url") {
+		q.Del("pt_url")
+	}
+	u.RawQuery = q.Encode()
+
+	normalizedPTURL := ""
+	if rawPTURL != "" {
+		normalizedPTURL, err = NormalizeBaseURL(rawPTURL, allowedHosts)
+		if err != nil {
+			return nil, fmt.Errorf("invalid pt_url: %w", err)
+		}
+	}
+
+	return &HookURLParams{
+		CleanURL: u.String(),
+		JGBH:     jgbh,
+		PTURL:    normalizedPTURL,
+	}, nil
+}
+
+// NormalizeBaseURL normalizes a host:port or full http(s):// URL into a clean
+// base URL without trailing slash, and checks it against allowedHosts.
+func NormalizeBaseURL(raw string, allowedHosts []string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", nil
+	}
+	if !strings.Contains(s, "://") {
+		s = "http://" + s
+	}
+	if err := ValidateHookURL(s, allowedHosts); err != nil {
+		return "", err
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		return "", err
+	}
+	u.RawQuery = ""
+	u.Fragment = ""
+	u.Path = strings.TrimRight(u.Path, "/")
+	return strings.TrimRight(u.String(), "/"), nil
+}
+
+// ExtractJGBHFromHookURL is kept as a convenience helper for callers that only need jgbh.
+func ExtractJGBHFromHookURL(rawURL string) (cleanURL string, jgbh string, err error) {
+	p, err := ExtractHookURLParams(rawURL, nil)
+	if err != nil {
+		return "", "", err
+	}
+	return p.CleanURL, p.JGBH, nil
 }
 
 func (c *HTTPClient) QueryOrg(ctx context.Context, params OrgQueryParams) (*OrgQueryResult, error) {

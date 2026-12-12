@@ -17,6 +17,7 @@ type RoomHookMeta struct {
 	RoomTitle     string `json:"room_title,omitempty"`
 	InviteHookURL string `json:"invite_hook_url,omitempty"`
 	JGBH          string `json:"jgbh,omitempty"`
+	PTURL         string `json:"pt_url,omitempty"`
 	CreatedBy     string `json:"created_by,omitempty"`
 	CreatedAt     int64  `json:"created_at"`
 }
