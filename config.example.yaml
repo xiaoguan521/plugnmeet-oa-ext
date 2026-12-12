@@ -1,6 +1,10 @@
 server:
   listen: ":8090"
 
+meeting:
+  # 单人同时最多允许主持 1 场进行中的活跃会议（默认 true，冲突时返回 HOST_HAS_ACTIVE_MEETING）
+  single_active_room_per_host: true
+
 plugnmeet:
   # Docker Compose 内网直连 plugnmeet-server
   internal_url: "http://plugnmeet-server:8080"

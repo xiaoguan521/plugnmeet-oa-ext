@@ -19,6 +19,7 @@ type Client interface {
 	CreateRoom(ctx context.Context, req CreateRoomReq) (*RoomInfo, error)
 	GetJoinToken(ctx context.Context, req GetJoinTokenReq) (string, error)
 	GetActiveRoomInfo(ctx context.Context, roomID string) (*ActiveRoomInfo, error)
+	GetActiveRoomsInfo(ctx context.Context) ([]*ActiveRoomInfo, error)
 }
 
 type HTTPClient struct {
@@ -132,6 +133,7 @@ type ActiveParticipant struct {
 	Identity string
 	ExUserID string
 	Name     string
+	IsAdmin  bool
 }
 
 func (a *ActiveRoomInfo) HasUser(id string) bool {
@@ -146,18 +148,70 @@ func (a *ActiveRoomInfo) HasUser(id string) bool {
 	return false
 }
 
+func (a *ActiveRoomInfo) HasAdminUser(id string) bool {
+	if a == nil || id == "" {
+		return false
+	}
+	for _, p := range a.Participants {
+		if !p.IsAdmin {
+			continue
+		}
+		if p.Identity == id || (p.ExUserID != "" && p.ExUserID == id) {
+			return true
+		}
+	}
+	return false
+}
+
+type activeRoomPayload struct {
+	RoomInfo         RoomInfo `json:"room_info"`
+	ParticipantsInfo []struct {
+		Identity string `json:"identity"`
+		Name     string `json:"name"`
+		Metadata string `json:"metadata"`
+	} `json:"participants_info"`
+}
+
 type getActiveRoomInfoAPIRes struct {
-	Status     bool   `json:"status"`
-	Msg        string `json:"msg"`
-	StatusCode string `json:"status_code"`
-	Room       *struct {
-		RoomInfo         RoomInfo `json:"room_info"`
-		ParticipantsInfo []struct {
-			Identity string `json:"identity"`
-			Name     string `json:"name"`
-			Metadata string `json:"metadata"`
-		} `json:"participants_info"`
-	} `json:"room"`
+	Status     bool               `json:"status"`
+	Msg        string             `json:"msg"`
+	StatusCode string             `json:"status_code"`
+	Room       *activeRoomPayload `json:"room"`
+}
+
+type getActiveRoomsInfoAPIRes struct {
+	Status     bool                 `json:"status"`
+	Msg        string               `json:"msg"`
+	StatusCode string               `json:"status_code"`
+	Rooms      []*activeRoomPayload `json:"rooms"`
+}
+
+func convertActiveRoomPayload(raw *activeRoomPayload) *ActiveRoomInfo {
+	if raw == nil {
+		return nil
+	}
+	info := &ActiveRoomInfo{
+		RoomInfo:     raw.RoomInfo,
+		Participants: make([]ActiveParticipant, 0, len(raw.ParticipantsInfo)),
+	}
+	for _, p := range raw.ParticipantsInfo {
+		ap := ActiveParticipant{
+			Identity: p.Identity,
+			Name:     p.Name,
+		}
+		if p.Metadata != "" {
+			var meta struct {
+				ExUserID string `json:"ex_user_id"`
+				IsAdmin  bool   `json:"is_admin"`
+			}
+			if err := json.Unmarshal([]byte(p.Metadata), &meta); err == nil {
+				ap.ExUserID = meta.ExUserID
+				ap.IsAdmin = meta.IsAdmin
+			}
+		}
+		info.Participants = append(info.Participants, ap)
+	}
+	return info
 }
 
 func (c *HTTPClient) CreateRoom(ctx context.Context, req CreateRoomReq) (*RoomInfo, error) {
@@ -194,26 +248,28 @@ func (c *HTTPClient) GetActiveRoomInfo(ctx context.Context, roomID string) (*Act
 		return nil, fmt.Errorf("plugnmeet getActiveRoomInfo failed (%s): %s", res.StatusCode, res.Msg)
 	}
 
-	info := &ActiveRoomInfo{
-		RoomInfo:     res.Room.RoomInfo,
-		Participants: make([]ActiveParticipant, 0, len(res.Room.ParticipantsInfo)),
+	return convertActiveRoomPayload(res.Room), nil
+}
+
+func (c *HTTPClient) GetActiveRoomsInfo(ctx context.Context) ([]*ActiveRoomInfo, error) {
+	var res getActiveRoomsInfoAPIRes
+	if err := c.doAuthPost(ctx, "/auth/room/getActiveRoomsInfo", map[string]any{}, &res); err != nil {
+		return nil, err
 	}
-	for _, p := range res.Room.ParticipantsInfo {
-		ap := ActiveParticipant{
-			Identity: p.Identity,
-			Name:     p.Name,
+	if !res.Status {
+		// plugNMeet returns status=false, status_code="NOT_FOUND" when no room is active.
+		if res.StatusCode == "NOT_FOUND" || res.StatusCode == "ROOM_NOT_FOUND" {
+			return []*ActiveRoomInfo{}, nil
 		}
-		if p.Metadata != "" {
-			var meta struct {
-				ExUserID string `json:"ex_user_id"`
-			}
-			if err := json.Unmarshal([]byte(p.Metadata), &meta); err == nil {
-				ap.ExUserID = meta.ExUserID
-			}
-		}
-		info.Participants = append(info.Participants, ap)
+		return nil, fmt.Errorf("plugnmeet getActiveRoomsInfo failed (%s): %s", res.StatusCode, res.Msg)
 	}
-	return info, nil
+	out := make([]*ActiveRoomInfo, 0, len(res.Rooms))
+	for _, raw := range res.Rooms {
+		if info := convertActiveRoomPayload(raw); info != nil {
+			out = append(out, info)
+		}
+	}
+	return out, nil
 }
 
 func (c *HTTPClient) doAuthPost(ctx context.Context, path string, payload any, out any) error {

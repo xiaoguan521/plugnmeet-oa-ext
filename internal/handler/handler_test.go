@@ -41,11 +41,14 @@ func (m *memStore) GetRoom(_ context.Context, roomID string) (*store.RoomHookMet
 
 type fakePNM struct {
 	lastCreateReq pnm.CreateRoomReq
+	createCalled  int
 	tokenReqs     []pnm.GetJoinTokenReq
 	activeRoom    *pnm.ActiveRoomInfo
+	activeRooms   []*pnm.ActiveRoomInfo
 }
 
 func (f *fakePNM) CreateRoom(_ context.Context, req pnm.CreateRoomReq) (*pnm.RoomInfo, error) {
+	f.createCalled++
 	f.lastCreateReq = req
 	return &pnm.RoomInfo{
 		RoomID:    req.RoomID,
@@ -64,6 +67,16 @@ func (f *fakePNM) GetActiveRoomInfo(_ context.Context, _ string) (*pnm.ActiveRoo
 		return nil, pnm.ErrRoomNotActive
 	}
 	return f.activeRoom, nil
+}
+
+func (f *fakePNM) GetActiveRoomsInfo(_ context.Context) ([]*pnm.ActiveRoomInfo, error) {
+	if f.activeRooms != nil {
+		return f.activeRooms, nil
+	}
+	if f.activeRoom != nil {
+		return []*pnm.ActiveRoomInfo{f.activeRoom}, nil
+	}
+	return []*pnm.ActiveRoomInfo{}, nil
 }
 
 type fakeOA struct {
@@ -428,5 +441,85 @@ func TestDynamicJGBHFromInviteHookURL_EndToEnd(t *testing.T) {
 	if afterRepeat == nil || afterRepeat.JGBH != "9900000001" || afterRepeat.PTURL != "http://oa.internal:3203" ||
 		afterRepeat.InviteHookURL != "http://oa.internal/PT/business/messages/pushRemindsByUserid.service" {
 		t.Fatalf("repeat create overwrote existing dynamic hook metadata: %+v", afterRepeat)
+	}
+}
+
+func TestCreateMeeting_SingleActiveRoomPerHost(t *testing.T) {
+	cfg := testConfig()
+	st := &memStore{}
+	_ = st.SaveRoom(context.Background(), store.RoomHookMeta{
+		RoomID:      "oa-mtg-old",
+		OAMeetingID: "OA_OLD",
+		RoomTitle:   "正在进行的周会",
+		CreatedBy:   "emp_1",
+	})
+
+	fp := &fakePNM{
+		activeRooms: []*pnm.ActiveRoomInfo{
+			{
+				RoomInfo: pnm.RoomInfo{RoomID: "oa-mtg-old", SID: "sid-old", RoomTitle: "正在进行的周会"},
+				Participants: []pnm.ActiveParticipant{
+					{Identity: "emp_1", ExUserID: "emp_1", Name: "张三", IsAdmin: true},
+					{Identity: "emp_2", ExUserID: "emp_2", Name: "李四", IsAdmin: false},
+				},
+			},
+		},
+	}
+
+	mh := NewMeetingHandler(cfg, fp, st)
+	sendCreate := func(bodyStr string) *httptest.ResponseRecorder {
+		b := []byte(bodyStr)
+		req := httptest.NewRequest(http.MethodPost, "/ext/oa/meeting/create", bytes.NewReader(b))
+		req.Header.Set("API-KEY", cfg.PlugNmeet.APIKey)
+		req.Header.Set("HASH-SIGNATURE", auth.SignHMAC(cfg.PlugNmeet.Secret, b))
+		rec := httptest.NewRecorder()
+		mh.HandleCreateMeeting(rec, req)
+		return rec
+	}
+
+	// 1. Same host trying to create a different room -> blocked with HTTP 200 + HOST_HAS_ACTIVE_MEETING
+	rec := sendCreate(`{"room_id":"oa-mtg-new","room_title":"新会","host":{"user_id":"emp_1","name":"张三"}}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected HTTP 200 business error, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Status bool   `json:"status"`
+		Code   string `json:"code"`
+		Msg    string `json:"msg"`
+		Data   struct {
+			RoomID      string `json:"room_id"`
+			SID         string `json:"sid"`
+			RoomTitle   string `json:"room_title"`
+			OAMeetingID string `json:"oa_meeting_id"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal conflict resp: %v", err)
+	}
+	if resp.Status || resp.Code != "HOST_HAS_ACTIVE_MEETING" || resp.Data.RoomID != "oa-mtg-old" || resp.Data.OAMeetingID != "OA_OLD" {
+		t.Fatalf("unexpected conflict resp: %+v", resp)
+	}
+	if fp.createCalled != 0 || len(fp.tokenReqs) != 0 {
+		t.Fatalf("must not create room or mint token when blocked: create=%d tokens=%d", fp.createCalled, len(fp.tokenReqs))
+	}
+
+	// 2. Same host calling create with the SAME room_id (idempotent re-enter) -> allowed
+	recSame := sendCreate(`{"room_id":"oa-mtg-old","room_title":"正在进行的周会","host":{"user_id":"emp_1","name":"张三"}}`)
+	if recSame.Code != http.StatusOK || !bytes.Contains(recSame.Body.Bytes(), []byte(`"status":true`)) {
+		t.Fatalf("idempotent same room_id should succeed, got %d: %s", recSame.Code, recSame.Body.String())
+	}
+
+	// 3. Regular attendee (emp_2, non-admin in oa-mtg-old) creating their own meeting -> allowed
+	recOther := sendCreate(`{"room_id":"oa-mtg-emp2","room_title":"李四的会","host":{"user_id":"emp_2","name":"李四"}}`)
+	if recOther.Code != http.StatusOK || !bytes.Contains(recOther.Body.Bytes(), []byte(`"status":true`)) {
+		t.Fatalf("non-admin attendee creating own room should succeed, got %d: %s", recOther.Code, recOther.Body.String())
+	}
+
+	// 4. When single_active_room_per_host is explicitly false -> same host allowed to create new room
+	disabled := false
+	cfg.Meeting.SingleActiveRoomPerHost = &disabled
+	recMulti := sendCreate(`{"room_id":"oa-mtg-multi","room_title":"并发会","host":{"user_id":"emp_1","name":"张三"}}`)
+	if recMulti.Code != http.StatusOK || !bytes.Contains(recMulti.Body.Bytes(), []byte(`"status":true`)) {
+		t.Fatalf("should allow multiple rooms when switch disabled, got %d: %s", recMulti.Code, recMulti.Body.String())
 	}
 }

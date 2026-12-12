@@ -117,7 +117,22 @@ SIG=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac "$SECRET" | awk '{print $
 }
 ```
 
-**常见错误**：`401` 签名无效；`400` 参数不合法或 `invite_hook_url` 不在白名单；`502` 下游建房失败。
+**常见错误与业务拦截**：
+- `HTTP 401`：签名无效；`HTTP 400`：参数不合法或 `invite_hook_url` 不在白名单；`HTTP 502`：下游建房失败。
+- **同一发起人已有进行中的其他会议（防重复建会）**：返回 `HTTP 200`，`status: false`，`code: "HOST_HAS_ACTIVE_MEETING"`，并附带进行中的原会议信息，供 OA 前端弹窗提示用户“返回原会议”或“先结束原会议”（注意：返回原会议时，由 OA 调 `3.2 /auth/room/getJoinToken` 现取 token）：
+```json
+{
+  "status": false,
+  "code": "HOST_HAS_ACTIVE_MEETING",
+  "msg": "您当前有进行中的会议《项目紧急评审会》，请先返回或结束原会议后再新建",
+  "data": {
+    "room_id": "oa-mtg-20261211-001",
+    "sid": "a1b2c3d4-e5f6-4789-abcd-1234567890ab",
+    "room_title": "项目紧急评审会",
+    "oa_meeting_id": "MTG_99812"
+  }
+}
+```
 
 ---
 

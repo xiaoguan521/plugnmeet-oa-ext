@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -103,6 +104,33 @@ func (h *MeetingHandler) HandleCreateMeeting(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	if h.cfg.Meeting.IsSingleActiveRoomPerHost() {
+		if conflict, cErr := h.findHostActiveConflict(r.Context(), req.RoomID, req.Host); cErr != nil {
+			log.Printf("[create] room_id=%s host=%s active room conflict check failed: %v", req.RoomID, req.Host.UserID, cErr)
+			writeJSON(w, http.StatusBadGateway, map[string]any{"status": false, "msg": "校验当前进行中会议状态失败"})
+			return
+		} else if conflict != nil {
+			title := conflict.RoomTitle
+			if title == "" {
+				title = conflict.RoomID
+			}
+			log.Printf("[create] blocked room_id=%s host=%s existing_room_id=%s existing_title=%q",
+				req.RoomID, req.Host.UserID, conflict.RoomID, title)
+			writeJSON(w, http.StatusOK, map[string]any{
+				"status": false,
+				"code":   "HOST_HAS_ACTIVE_MEETING",
+				"msg":    fmt.Sprintf("您当前有进行中的会议《%s》，请先返回或结束原会议后再新建", title),
+				"data": map[string]any{
+					"room_id":       conflict.RoomID,
+					"sid":           conflict.SID,
+					"room_title":    conflict.RoomTitle,
+					"oa_meeting_id": conflict.OAMeetingID,
+				},
+			})
+			return
+		}
+	}
+
 	pnmReq := buildPNMCreateReq(&req)
 	roomInfo, err := h.pnm.CreateRoom(r.Context(), pnmReq)
 	if err != nil {
@@ -185,6 +213,61 @@ func (h *MeetingHandler) HandleCreateMeeting(w http.ResponseWriter, r *http.Requ
 			"join_url":     joinURL,
 		},
 	})
+}
+
+type hostActiveConflict struct {
+	RoomID      string
+	SID         string
+	RoomTitle   string
+	OAMeetingID string
+}
+
+func (h *MeetingHandler) findHostActiveConflict(ctx context.Context, targetRoomID string, host HostInfo) (*hostActiveConflict, error) {
+	rooms, err := h.pnm.GetActiveRoomsInfo(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	hostID := strings.TrimSpace(host.UserID)
+	hostExID := strings.TrimSpace(host.ExUserID)
+	matchesHost := func(id string) bool {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return false
+		}
+		return id == hostID || (hostExID != "" && id == hostExID)
+	}
+
+	for _, r := range rooms {
+		if r == nil || r.RoomInfo.RoomID == "" || r.RoomInfo.RoomID == targetRoomID {
+			continue
+		}
+
+		var meta *store.RoomHookMeta
+		if m, gErr := h.store.GetRoom(ctx, r.RoomInfo.RoomID); gErr == nil {
+			meta = m
+		}
+
+		isCreator := meta != nil && matchesHost(meta.CreatedBy)
+		isOnlineAdmin := r.HasAdminUser(hostID) || (hostExID != "" && r.HasAdminUser(hostExID))
+		if !isCreator && !isOnlineAdmin {
+			continue
+		}
+
+		conflict := &hostActiveConflict{
+			RoomID:    r.RoomInfo.RoomID,
+			SID:       r.RoomInfo.SID,
+			RoomTitle: strings.TrimSpace(r.RoomInfo.RoomTitle),
+		}
+		if meta != nil {
+			conflict.OAMeetingID = meta.OAMeetingID
+			if conflict.RoomTitle == "" {
+				conflict.RoomTitle = strings.TrimSpace(meta.RoomTitle)
+			}
+		}
+		return conflict, nil
+	}
+	return nil, nil
 }
 
 func validateCreateReq(req *CreateMeetingReq, allowedHookHosts []string) error {

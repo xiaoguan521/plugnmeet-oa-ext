@@ -12,9 +12,23 @@ import (
 
 type Config struct {
 	Server    ServerConfig    `yaml:"server"`
+	Meeting   MeetingConfig   `yaml:"meeting"`
 	PlugNmeet PlugNmeetConfig `yaml:"plugnmeet"`
 	Redis     RedisConfig     `yaml:"redis"`
 	OA        OAConfig        `yaml:"oa"`
+}
+
+type MeetingConfig struct {
+	// SingleActiveRoomPerHost limits each host to at most one active meeting at a time.
+	// Defaults to true when omitted.
+	SingleActiveRoomPerHost *bool `yaml:"single_active_room_per_host"`
+}
+
+func (m MeetingConfig) IsSingleActiveRoomPerHost() bool {
+	if m.SingleActiveRoomPerHost == nil {
+		return true
+	}
+	return *m.SingleActiveRoomPerHost
 }
 
 type ServerConfig struct {
