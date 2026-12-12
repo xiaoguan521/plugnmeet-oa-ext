@@ -13,6 +13,7 @@ import (
 // RoomHookMeta stores per-meeting OA callback context in Redis.
 type RoomHookMeta struct {
 	RoomID        string `json:"room_id"`
+	RoomSID       string `json:"room_sid,omitempty"`
 	OAMeetingID   string `json:"oa_meeting_id,omitempty"`
 	RoomTitle     string `json:"room_title,omitempty"`
 	InviteHookURL string `json:"invite_hook_url,omitempty"`

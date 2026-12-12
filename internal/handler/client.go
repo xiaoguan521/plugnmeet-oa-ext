@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"plugnmeet-oa-ext/internal/auth"
@@ -28,6 +29,7 @@ type ClientHandler struct {
 	now         func() time.Time
 	infoLimiter *ipRateLimiter
 	joinLimiter *ipRateLimiter
+	shareMu     sync.Mutex
 }
 
 func NewClientHandler(cfg *config.Config, pnmClient pnm.Client, oaClient oa.Client, roomStore store.RoomStore) *ClientHandler {

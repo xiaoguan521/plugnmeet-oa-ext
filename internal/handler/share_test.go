@@ -141,13 +141,54 @@ func TestShareMeetingFlow(t *testing.T) {
 		t.Fatalf("empty name expected 400, got %d", recBadName.Code)
 	}
 
-	// 7. Ended room returns 410 Gone.
+	// 7. Recreated room with same room_id but new SID invalidates previous session's share_code.
+	fp.activeRoom.RoomInfo.SID = "sid-share-02"
+	staleReq := httptest.NewRequest(http.MethodGet, "/ext/client/meeting/public-info?room_id=room-share-01&code="+res1.Data.ShareCode, nil)
+	staleReq.RemoteAddr = "10.0.0.4:1234"
+	recStale := httptest.NewRecorder()
+	ch.HandlePublicMeetingInfo(recStale, staleReq)
+	if recStale.Code != http.StatusForbidden {
+		t.Fatalf("stale SID share_code expected 403, got %d", recStale.Code)
+	}
+
+	// Generating share-info on the new session rotates share_code.
+	reqNewSID := httptest.NewRequest(http.MethodPost, "/ext/client/meeting/share-info", nil)
+	reqNewSID.Header.Set("Authorization", "Bearer "+tokHost)
+	recNewSID := httptest.NewRecorder()
+	ch.HandleShareInfo(recNewSID, reqNewSID)
+	var resNewSID struct {
+		Data struct {
+			ShareCode string `json:"share_code"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(recNewSID.Body.Bytes(), &resNewSID)
+	if resNewSID.Data.ShareCode == "" || resNewSID.Data.ShareCode == res1.Data.ShareCode {
+		t.Fatalf("expected rotated share_code for new SID, got %q (old %q)", resNewSID.Data.ShareCode, res1.Data.ShareCode)
+	}
+
+	// 8. Ended room returns 410 Gone.
 	fp.activeRoom = nil
-	endedReq := httptest.NewRequest(http.MethodGet, "/ext/client/meeting/public-info?room_id=room-share-01&code="+res1.Data.ShareCode, nil)
+	endedReq := httptest.NewRequest(http.MethodGet, "/ext/client/meeting/public-info?room_id=room-share-01&code="+resNewSID.Data.ShareCode, nil)
 	endedReq.RemoteAddr = "10.0.0.3:1234"
 	recEnded := httptest.NewRecorder()
 	ch.HandlePublicMeetingInfo(recEnded, endedReq)
 	if recEnded.Code != http.StatusGone {
 		t.Fatalf("ended room expected 410, got %d", recEnded.Code)
+	}
+}
+
+func TestExtractClientIP_PrefersTrustedProxyHeader(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/ext/client/meeting/public-info", nil)
+	req.RemoteAddr = "172.18.0.5:54321"
+	req.Header.Set("X-Forwarded-For", "1.2.3.4, 203.0.113.9")
+	req.Header.Set("X-Real-IP", "203.0.113.9")
+
+	if got := extractClientIP(req); got != "203.0.113.9" {
+		t.Fatalf("expected X-Real-IP 203.0.113.9, got %q", got)
+	}
+
+	req.Header.Del("X-Real-IP")
+	if got := extractClientIP(req); got != "203.0.113.9" {
+		t.Fatalf("expected rightmost X-Forwarded-For 203.0.113.9, got %q", got)
 	}
 }

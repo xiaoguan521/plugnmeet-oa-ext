@@ -71,14 +71,18 @@ func (l *ipRateLimiter) allow(ip string, limit int, now time.Time) bool {
 }
 
 func extractClientIP(r *http.Request) string {
-	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-		if first, _, ok := strings.Cut(xff, ","); ok {
-			return strings.TrimSpace(first)
-		}
-		return xff
-	}
+	// Prefer X-Real-IP written by trusted reverse proxy (Nginx sets $remote_addr),
+	// avoiding client-spoofed leading entries in X-Forwarded-For.
 	if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
 		return xri
+	}
+	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+		parts := strings.Split(xff, ",")
+		for i := len(parts) - 1; i >= 0; i-- {
+			if ip := strings.TrimSpace(parts[i]); ip != "" {
+				return ip
+			}
+		}
 	}
 	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
 	if err == nil && host != "" {
@@ -144,8 +148,14 @@ func (h *ClientHandler) HandleShareInfo(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	// Serialize read-generate-save for share_code and bind it to activeRoom.RoomInfo.SID
+	// so recreating a room with the same room_id invalidates previous session share links.
+	activeSID := strings.TrimSpace(activeRoom.RoomInfo.SID)
+
+	h.shareMu.Lock()
 	meta, err := h.store.GetRoom(r.Context(), claims.RoomID)
 	if err != nil {
+		h.shareMu.Unlock()
 		log.Printf("[share-info] room_id=%s read redis failed: %v", claims.RoomID, err)
 		writeJSON(w, http.StatusBadGateway, map[string]any{"status": false, "msg": "读取会议分享信息失败"})
 		return
@@ -154,6 +164,7 @@ func (h *ClientHandler) HandleShareInfo(w http.ResponseWriter, r *http.Request) 
 	if meta == nil {
 		meta = &store.RoomHookMeta{
 			RoomID:    claims.RoomID,
+			RoomSID:   activeSID,
 			RoomTitle: strings.TrimSpace(activeRoom.RoomInfo.RoomTitle),
 			CreatedBy: claims.UserID,
 			CreatedAt: h.now().Unix(),
@@ -161,24 +172,29 @@ func (h *ClientHandler) HandleShareInfo(w http.ResponseWriter, r *http.Request) 
 	}
 
 	shareCode := strings.TrimSpace(meta.ShareCode)
-	if shareCode == "" {
+	sidMismatch := activeSID != "" && strings.TrimSpace(meta.RoomSID) != activeSID
+	if shareCode == "" || sidMismatch {
 		code, gErr := generateShareCode()
 		if gErr != nil {
+			h.shareMu.Unlock()
 			log.Printf("[share-info] room_id=%s generate share code failed: %v", claims.RoomID, gErr)
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"status": false, "msg": "生成分享码失败"})
 			return
 		}
 		meta.ShareCode = code
-		if meta.RoomTitle == "" {
+		meta.RoomSID = activeSID
+		if meta.RoomTitle == "" || sidMismatch {
 			meta.RoomTitle = strings.TrimSpace(activeRoom.RoomInfo.RoomTitle)
 		}
 		if sErr := h.store.SaveRoom(r.Context(), *meta); sErr != nil {
+			h.shareMu.Unlock()
 			log.Printf("[share-info] room_id=%s save share code failed: %v", claims.RoomID, sErr)
 			writeJSON(w, http.StatusBadGateway, map[string]any{"status": false, "msg": "保存会议分享信息失败"})
 			return
 		}
 		shareCode = code
 	}
+	h.shareMu.Unlock()
 
 	roomTitle := strings.TrimSpace(activeRoom.RoomInfo.RoomTitle)
 	if roomTitle == "" {
@@ -251,6 +267,12 @@ func (h *ClientHandler) HandlePublicMeetingInfo(w http.ResponseWriter, r *http.R
 		}
 		log.Printf("[public-info] room_id=%s getActiveRoomInfo failed: %v", roomID, err)
 		writeJSON(w, http.StatusBadGateway, map[string]any{"status": false, "msg": "查询会议状态失败"})
+		return
+	}
+	if activeSID := strings.TrimSpace(activeRoom.RoomInfo.SID); activeSID != "" &&
+		strings.TrimSpace(meta.RoomSID) != "" &&
+		strings.TrimSpace(meta.RoomSID) != activeSID {
+		writeJSON(w, http.StatusForbidden, map[string]any{"status": false, "msg": "邀请链接无效或已过期"})
 		return
 	}
 
@@ -327,13 +349,20 @@ func (h *ClientHandler) HandlePublicMeetingJoin(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	if _, err := h.pnm.GetActiveRoomInfo(r.Context(), roomID); err != nil {
+	activeRoom, err := h.pnm.GetActiveRoomInfo(r.Context(), roomID)
+	if err != nil {
 		if errors.Is(err, pnm.ErrRoomNotActive) {
 			writeJSON(w, http.StatusGone, map[string]any{"status": false, "msg": "会议已结束或未开始"})
 			return
 		}
 		log.Printf("[public-join] room_id=%s getActiveRoomInfo failed: %v", roomID, err)
 		writeJSON(w, http.StatusBadGateway, map[string]any{"status": false, "msg": "校验会议状态失败"})
+		return
+	}
+	if activeSID := strings.TrimSpace(activeRoom.RoomInfo.SID); activeSID != "" &&
+		strings.TrimSpace(meta.RoomSID) != "" &&
+		strings.TrimSpace(meta.RoomSID) != activeSID {
+		writeJSON(w, http.StatusForbidden, map[string]any{"status": false, "msg": "邀请链接无效或已过期"})
 		return
 	}
 
