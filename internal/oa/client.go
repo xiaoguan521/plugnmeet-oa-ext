@@ -17,7 +17,7 @@ import (
 type Client interface {
 	QueryOrg(ctx context.Context, params OrgQueryParams) (*OrgQueryResult, error)
 	SendInviteHook(ctx context.Context, hookURL string, payload InviteHookPayload) error
-	SendJBYPushRemind(ctx context.Context, pushURL string, payload JBYPushRemindPayload) error
+	SendJBYPushRemind(ctx context.Context, pushURL string, payload JBYPushRemindPayload) (string, error)
 }
 
 type JBYPushRemindPayload struct {
@@ -292,20 +292,20 @@ func (c *HTTPClient) SendInviteHook(ctx context.Context, hookURL string, payload
 }
 
 // SendJBYPushRemind sends a single-user reminder message with a direct join link
-// to pushRemindsByUserid.service.
-func (c *HTTPClient) SendJBYPushRemind(ctx context.Context, pushURL string, payload JBYPushRemindPayload) error {
+// to pushRemindsByUserid.service and returns the raw response body for logging.
+func (c *HTTPClient) SendJBYPushRemind(ctx context.Context, pushURL string, payload JBYPushRemindPayload) (string, error) {
 	if err := ValidateHookURL(pushURL, c.allowedHosts); err != nil {
-		return err
+		return "", err
 	}
 
 	body, err := json.Marshal(payload)
 	if err != nil {
-		return fmt.Errorf("marshal jby push payload: %w", err)
+		return "", fmt.Errorf("marshal jby push payload: %w", err)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, pushURL, bytes.NewReader(body))
 	if err != nil {
-		return fmt.Errorf("build jby push request: %w", err)
+		return "", fmt.Errorf("build jby push request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
@@ -313,16 +313,17 @@ func (c *HTTPClient) SendJBYPushRemind(ctx context.Context, pushURL string, payl
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("call jby push remind: %w", err)
+		return "", fmt.Errorf("call jby push remind: %w", err)
 	}
 	defer resp.Body.Close()
 
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return fmt.Errorf("read jby push response: %w", err)
+		return "", fmt.Errorf("read jby push response: %w", err)
 	}
+	respText := strings.TrimSpace(string(respBody))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("jby push remind HTTP %d: %s", resp.StatusCode, string(respBody))
+		return respText, fmt.Errorf("jby push remind HTTP %d: %s", resp.StatusCode, respText)
 	}
 
 	unwrapped := unwrapDoubleEncodedJSON(respBody)
@@ -334,13 +335,13 @@ func (c *HTTPClient) SendJBYPushRemind(ctx context.Context, pushURL string, payl
 	if len(unwrapped) > 0 && json.Unmarshal(unwrapped, &check) == nil {
 		if (check.Status != nil && !*check.Status) || (check.Success != nil && !*check.Success) {
 			if check.Msg != "" {
-				return fmt.Errorf("jby push remind rejected: %s", check.Msg)
+				return respText, fmt.Errorf("jby push remind rejected: %s", check.Msg)
 			}
-			return errors.New("jby push remind returned failure status")
+			return respText, errors.New("jby push remind returned failure status")
 		}
 	}
 
-	return nil
+	return respText, nil
 }
 
 func (c *HTTPClient) applyAuthHeader(req *http.Request) {

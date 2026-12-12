@@ -91,10 +91,10 @@ func (f *fakeOA) SendInviteHook(_ context.Context, hookURL string, payload oa.In
 	return nil
 }
 
-func (f *fakeOA) SendJBYPushRemind(_ context.Context, pushURL string, payload oa.JBYPushRemindPayload) error {
+func (f *fakeOA) SendJBYPushRemind(_ context.Context, pushURL string, payload oa.JBYPushRemindPayload) (string, error) {
 	f.pushURLs = append(f.pushURLs, pushURL)
 	f.pushPayloads = append(f.pushPayloads, payload)
-	return nil
+	return `{"success":true,"totalcount":1}`, nil
 }
 
 func testConfig() *config.Config {

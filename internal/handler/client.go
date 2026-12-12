@@ -81,14 +81,17 @@ func (h *ClientHandler) HandleOrgTree(w http.ResponseWriter, r *http.Request) {
 		roomJGBH = strings.TrimSpace(roomMeta.JGBH)
 	}
 
+	deptID := strings.TrimSpace(r.URL.Query().Get("dept_id"))
+	keyword := strings.TrimSpace(r.URL.Query().Get("keyword"))
+
 	orgRes, err := h.oa.QueryOrg(r.Context(), oa.OrgQueryParams{
 		OperatorUserID: claims.UserID,
-		DeptID:         strings.TrimSpace(r.URL.Query().Get("dept_id")),
-		Keyword:        strings.TrimSpace(r.URL.Query().Get("keyword")),
+		DeptID:         deptID,
+		Keyword:        keyword,
 		JGBH:           roomJGBH,
 	})
 	if err != nil {
-		log.Printf("[org] room_id=%s user_id=%s query OA org failed: %v", claims.RoomID, claims.UserID, err)
+		log.Printf("[org] room_id=%s user_id=%s jgbh=%q query OA org failed: %v", claims.RoomID, claims.UserID, roomJGBH, err)
 		writeJSON(w, http.StatusBadGateway, map[string]any{"status": false, "msg": "获取组织架构失败"})
 		return
 	}
@@ -96,6 +99,13 @@ func (h *ClientHandler) HandleOrgTree(w http.ResponseWriter, r *http.Request) {
 	for i := range orgRes.Users {
 		orgRes.Users[i].InRoom = activeRoom.HasUser(orgRes.Users[i].UserID)
 	}
+
+	effectiveJGBH := roomJGBH
+	if effectiveJGBH == "" && h.cfg.OA.OrgMode == "jby" {
+		effectiveJGBH = h.cfg.OA.JBY.JGBH + "(default)"
+	}
+	log.Printf("[org] ok room_id=%s user_id=%s dept_id=%q keyword=%q jgbh=%s users=%d depts=%d",
+		claims.RoomID, claims.UserID, deptID, keyword, effectiveJGBH, len(orgRes.Users), len(orgRes.Departments))
 
 	// Top-level "users" directly matches plugNmeet-client inviteService.ts normalizeCandidates().
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -244,7 +254,7 @@ func (h *ClientHandler) HandleInvite(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if h.cfg.OA.InviteMode == "jby_push" {
-		h.handleInviteJBYPush(w, r, claims.RoomID, roomTitle, claims.Name, hookURL, roomJGBH, toInvite, alreadyInRoom)
+		h.handleInviteJBYPush(w, r, claims.RoomID, roomTitle, claims.UserID, claims.Name, hookURL, roomJGBH, toInvite, alreadyInRoom)
 		return
 	}
 
@@ -273,6 +283,9 @@ func (h *ClientHandler) HandleInvite(w http.ResponseWriter, r *http.Request) {
 		invitedIDs = append(invitedIDs, u.UserID)
 	}
 
+	log.Printf("[invite] ok room_id=%s inviter=%s hook=%q invitees=%d already_in_room=%d",
+		claims.RoomID, claims.UserID, hookURL, len(invitedIDs), len(alreadyInRoom))
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status": true,
 		"msg":    fmt.Sprintf("已成功发送 %d 条参会邀请", len(invitedIDs)),
@@ -288,7 +301,7 @@ func (h *ClientHandler) HandleInvite(w http.ResponseWriter, r *http.Request) {
 func (h *ClientHandler) handleInviteJBYPush(
 	w http.ResponseWriter,
 	r *http.Request,
-	roomID, roomTitle, inviterName, pushURL, roomJGBH string,
+	roomID, roomTitle, inviterID, inviterName, pushURL, roomJGBH string,
 	toInvite []oa.InviteeInfo,
 	alreadyInRoom []string,
 ) {
@@ -302,8 +315,10 @@ func (h *ClientHandler) handleInviteJBYPush(
 	}
 
 	sendZXBM := strings.TrimSpace(roomJGBH)
+	zxbmSource := "dynamic"
 	if sendZXBM == "" {
 		sendZXBM = h.cfg.OA.JBYPush.SendZXBM
+		zxbmSource = "default"
 	}
 
 	invitedIDs := make([]string, 0, len(toInvite))
@@ -321,7 +336,7 @@ func (h *ClientHandler) handleInviteJBYPush(
 			},
 		})
 		if err != nil {
-			log.Printf("[invite-jby] room_id=%s invitee=%s getJoinToken failed: %v", roomID, u.UserID, err)
+			log.Printf("[invite-jby] room_id=%s inviter=%s invitee=%s getJoinToken failed: %v", roomID, inviterID, u.UserID, err)
 			failedIDs = append(failedIDs, u.UserID)
 			continue
 		}
@@ -332,7 +347,7 @@ func (h *ClientHandler) handleInviteJBYPush(
 		}
 
 		content := fmt.Sprintf("[%s]邀请您参加：%s，邀请有效时间10分钟，过期请联系邀请人重新下发链接。", displayTitle, joinURL)
-		err = h.oa.SendJBYPushRemind(r.Context(), pushURL, oa.JBYPushRemindPayload{
+		respText, err := h.oa.SendJBYPushRemind(r.Context(), pushURL, oa.JBYPushRemindPayload{
 			SendContent: content,
 			SendTo:      h.cfg.OA.JBYPush.SendTo,
 			SendTitle:   h.cfg.OA.JBYPush.SendTitle,
@@ -341,10 +356,16 @@ func (h *ClientHandler) handleInviteJBYPush(
 			SendZXBM:    sendZXBM,
 		})
 		if err != nil {
-			log.Printf("[invite-jby] room_id=%s invitee=%s push=%s failed: %v", roomID, u.UserID, pushURL, err)
+			log.Printf("[invite-jby] fail room_id=%s inviter=%s invitee=%s push_url=%q send_zxbm=%s(%s) err=%v",
+				roomID, inviterID, u.UserID, pushURL, sendZXBM, zxbmSource, err)
 			failedIDs = append(failedIDs, u.UserID)
 			continue
 		}
+		if len(respText) > 512 {
+			respText = respText[:512] + "...(truncated)"
+		}
+		log.Printf("[invite-jby] ok room_id=%s inviter=%s invitee=%s push_url=%q send_zxbm=%s(%s) resp=%s",
+			roomID, inviterID, u.UserID, pushURL, sendZXBM, zxbmSource, respText)
 		invitedIDs = append(invitedIDs, u.UserID)
 	}
 

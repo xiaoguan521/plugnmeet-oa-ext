@@ -153,6 +153,9 @@ func (h *MeetingHandler) HandleCreateMeeting(w http.ResponseWriter, r *http.Requ
 		joinURL = h.cfg.PlugNmeet.PublicBaseURL + joinURL
 	}
 
+	log.Printf("[create] ok room_id=%s oa_meeting_id=%s raw_invite_hook_url=%q invite_hook_url=%q jgbh=%q",
+		roomInfo.RoomID, hookMeta.OAMeetingID, strings.TrimSpace(req.InviteHookURL), hookMeta.InviteHookURL, hookMeta.JGBH)
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status": true,
 		"msg":    "success",
