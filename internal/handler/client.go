@@ -21,20 +21,24 @@ import (
 const maxInviteesPerRequest = 200
 
 type ClientHandler struct {
-	cfg   *config.Config
-	pnm   pnm.Client
-	oa    oa.Client
-	store store.RoomStore
-	now   func() time.Time
+	cfg         *config.Config
+	pnm         pnm.Client
+	oa          oa.Client
+	store       store.RoomStore
+	now         func() time.Time
+	infoLimiter *ipRateLimiter
+	joinLimiter *ipRateLimiter
 }
 
 func NewClientHandler(cfg *config.Config, pnmClient pnm.Client, oaClient oa.Client, roomStore store.RoomStore) *ClientHandler {
 	return &ClientHandler{
-		cfg:   cfg,
-		pnm:   pnmClient,
-		oa:    oaClient,
-		store: roomStore,
-		now:   time.Now,
+		cfg:         cfg,
+		pnm:         pnmClient,
+		oa:          oaClient,
+		store:       roomStore,
+		now:         time.Now,
+		infoLimiter: newIPRateLimiter(),
+		joinLimiter: newIPRateLimiter(),
 	}
 }
 
