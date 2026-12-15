@@ -726,7 +726,10 @@
         pastStatsExcludeOps: false,
         pastStatsDetailOpen: false,
         pastStatsData: null,
+        pastStatsReqSeq: 0,
         monRange: '1h',
+        monReqSeq: 0,
+        monLastHistory: null,
         serverOffsetSec: 0,
         timer: null,
         tickTimer: null,
@@ -1641,6 +1644,7 @@
 
       // ===== Past Rooms Statistics =====
       async function loadPastStats(forceRefresh = false) {
+        const reqSeq = ++state.pastStatsReqSeq;
         const qs = new URLSearchParams({
           granularity: state.pastStatsGran,
           exclude_ops: state.pastStatsExcludeOps ? '1' : '0',
@@ -1649,9 +1653,11 @@
         $('pastStatsMeta').textContent = '统计计算中...';
         try {
           const res = await api('/rooms/past/stats?' + qs.toString());
+          if (reqSeq !== state.pastStatsReqSeq) return;
           state.pastStatsData = res.data;
           renderPastStats(res.data);
         } catch (err) {
+          if (reqSeq !== state.pastStatsReqSeq) return;
           $('pastStatsMeta').textContent = '统计加载失败';
           toast(err.message, 'err');
         }
@@ -1699,7 +1705,8 @@
           container.innerHTML = '<div class="muted" style="height:100%;display:flex;align-items:center;justify-content:center">暂无历史会议统计数据</div>';
           return;
         }
-        const W = 980, H = 205;
+        const W = Math.max(360, Math.round(container.clientWidth || 980));
+        const H = Math.max(180, Math.round(container.clientHeight || 205));
         const padL = 42, padR = 44, padT = 14, padB = 26;
         const plotW = W - padL - padR;
         const plotH = H - padT - padB;
@@ -1769,7 +1776,7 @@
           : '';
 
         container.innerHTML = `
-          <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
+          <svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">
             ${gridSVG}
             ${barsSVG}
             ${lineSVG}
@@ -1898,15 +1905,19 @@
       }
 
       async function loadMonitor(silent = false) {
+        const reqSeq = ++state.monReqSeq;
         try {
           const [ovRes, hiRes] = await Promise.all([
             api('/monitor/overview'),
             api('/monitor/history?range=' + encodeURIComponent(state.monRange)),
           ]);
+          if (reqSeq !== state.monReqSeq) return;
           renderMonitorOverview(ovRes.data);
+          state.monLastHistory = hiRes.data;
           renderMonitorHistory(hiRes.data);
           $('monUpdatedAt').textContent = '更新于 ' + fmtTime(Date.now());
         } catch (err) {
+          if (reqSeq !== state.monReqSeq) return;
           if (!silent) toast(err.message, 'err');
         }
       }
@@ -2074,7 +2085,8 @@
           container.innerHTML = '<div class="muted" style="height:100%;display:flex;align-items:center;justify-content:center">采集缓冲中，请稍候 10 秒后刷新...</div>';
           return;
         }
-        const W = 520, H = 165;
+        const W = Math.max(300, Math.round(container.clientWidth || 520));
+        const H = Math.max(150, Math.round(container.clientHeight || 165));
         const padL = 40, padR = 12, padT = 10, padB = 22;
         const plotW = W - padL - padR;
         const plotH = H - padT - padB;
@@ -2131,7 +2143,7 @@
         });
 
         container.innerHTML = `
-          <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
+          <svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">
             <defs>${defsSVG}</defs>
             ${gridSVG}
             ${pathsSVG}
@@ -2178,6 +2190,18 @@
         state.monRange = btn.dataset.range;
         $('monRangeGroup').querySelectorAll('.range-btn').forEach((b) => b.classList.toggle('active', b === btn));
         loadMonitor();
+      });
+
+      let resizeTimer = null;
+      window.addEventListener('resize', () => {
+        clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(() => {
+          if (state.tab === 'past' && state.pastStatsData) {
+            renderPastStatsChart($('pastStatsChart'), state.pastStatsData.buckets || []);
+          } else if (state.tab === 'monitor' && state.monLastHistory) {
+            renderMonitorHistory(state.monLastHistory);
+          }
+        }, 180);
       });
 
       // Boot

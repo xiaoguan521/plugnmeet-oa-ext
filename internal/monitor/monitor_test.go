@@ -59,6 +59,19 @@ veth12a: 77777777 100 0 0 0 0 0 0 77777777 100 0 0 0 0 0 0
 	if snap1.NetRxMbps != 10.0 || snap1.NetTxMbps != 20.0 {
 		t.Fatalf("expected Net Rx=10.00 / Tx=20.00 Mbps, got Rx=%.2f Tx=%.2f", snap1.NetRxMbps, snap1.NetTxMbps)
 	}
+
+	// Verify /host/proc/1/net/dev takes precedence over /host/proc/net/dev (host root netns vs container netns).
+	if err := os.MkdirAll(filepath.Join(dir, "1", "net"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write("1/net/dev", `Inter-|   Receive                                                |  Transmit
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+  ethHost0: 5000000 50 0 0 0 0 0 0 6000000 60 0 0 0 0 0 0
+`)
+	snap2 := hs.sample(t0.Add(20 * time.Second))
+	if len(snap2.NetInterfaces) != 1 || snap2.NetInterfaces[0] != "ethHost0" {
+		t.Fatalf("expected PID 1 host netns interface ethHost0, got %+v", snap2.NetInterfaces)
+	}
 }
 
 func TestDockerClient_FetchComponentsAndSorting(t *testing.T) {
@@ -68,7 +81,8 @@ func TestDockerClient_FetchComponentsAndSorting(t *testing.T) {
 			_, _ = w.Write([]byte(`[
 				{"Id":"c1","Names":["/plugnmeet-livekit-1"],"Image":"harbor.example.com/pnm/livekit-server:latest","State":"running","Status":"Up 2 hours","Labels":{"com.docker.compose.project":"plugnmeet","com.docker.compose.service":"livekit"}},
 				{"Id":"c2","Names":["/plugnmeet-nginx-1"],"Image":"nginx:alpine","State":"restarting","Status":"Restarting (1) 5 seconds ago","Labels":{"com.docker.compose.project":"plugnmeet","com.docker.compose.service":"nginx"}},
-				{"Id":"c3","Names":["/unrelated-app"],"Image":"busybox:latest","State":"running","Status":"Up 1 day","Labels":{"com.docker.compose.project":"other","com.docker.compose.service":"app"}}
+				{"Id":"c3","Names":["/unrelated-redis"],"Image":"redis:7","State":"running","Status":"Up 1 day","Labels":{"com.docker.compose.project":"other-app","com.docker.compose.service":"redis"}},
+				{"Id":"c4","Names":["/plugnmeet-mariadb-1"],"Image":"mariadb:10.11","State":"running","Status":"Up 30 minutes (unhealthy)","Labels":{"com.docker.compose.project":"plugnmeet","com.docker.compose.service":"mariadb"}}
 			]`))
 		case "/containers/c1/json":
 			_, _ = w.Write([]byte(`{"RestartCount":0,"State":{"Status":"running","StartedAt":"2026-12-15T08:00:00Z"}}`))
@@ -81,6 +95,10 @@ func TestDockerClient_FetchComponentsAndSorting(t *testing.T) {
 			}`))
 		case "/containers/c2/json":
 			_, _ = w.Write([]byte(`{"RestartCount":3,"State":{"Status":"restarting","StartedAt":"2026-12-15T09:59:55Z"}}`))
+		case "/containers/c4/json":
+			_, _ = w.Write([]byte(`{"RestartCount":1,"State":{"Status":"running","StartedAt":"2026-12-15T09:30:00Z","Health":{"Status":"unhealthy"}}}`))
+		case "/containers/c4/stats":
+			_, _ = w.Write([]byte(`{"memory_stats":{"usage":104857600,"limit":1073741824,"stats":{}}}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -93,16 +111,19 @@ func TestDockerClient_FetchComponentsAndSorting(t *testing.T) {
 	}
 	now, _ := time.Parse(time.RFC3339, "2026-12-15T10:00:00Z")
 	comps, ok := dc.fetchComponents(context.Background(), now)
-	if !ok || len(comps) != 2 {
-		t.Fatalf("expected 2 matched plugnmeet containers, ok=%v len=%d", ok, len(comps))
+	if !ok || len(comps) != 3 {
+		t.Fatalf("expected 3 matched plugnmeet containers (excluding other-app redis), ok=%v len=%d", ok, len(comps))
 	}
-	// Abnormal restarting container must be sorted first!
+	// Abnormal containers sorted first (nginx priority 6 before mariadb priority 8)
 	if comps[0].Service != "nginx" || comps[0].State != "restarting" || comps[0].RestartCount != 3 {
 		t.Fatalf("expected restarting nginx first, got %+v", comps[0])
 	}
+	if comps[1].Service != "mariadb" || comps[1].State != "unhealthy" || comps[1].UptimeSec != 1800 {
+		t.Fatalf("expected unhealthy mariadb to preserve uptime=1800s, got %+v", comps[1])
+	}
 	// Livekit CPU: (100M / 400M) * 4 * 100 = 100.0%; Mem: 512MB - 128MB = 384MB
-	if comps[1].Service != "livekit" || !comps[1].HasStats || comps[1].CPUPercent != 100.0 || comps[1].MemUsedBytes != 402653184 || comps[1].UptimeSec != 7200 {
-		t.Fatalf("unexpected livekit stats: %+v", comps[1])
+	if comps[2].Service != "livekit" || !comps[2].HasStats || comps[2].CPUPercent != 100.0 || comps[2].MemUsedBytes != 402653184 || comps[2].UptimeSec != 7200 {
+		t.Fatalf("unexpected livekit stats: %+v", comps[2])
 	}
 }
 

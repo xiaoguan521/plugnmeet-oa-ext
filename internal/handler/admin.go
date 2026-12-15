@@ -403,8 +403,15 @@ func (h *AdminHandler) handleEndRoom(w http.ResponseWriter, r *http.Request, adm
 		writeJSON(w, http.StatusBadGateway, map[string]any{"status": false, "msg": "结束会议失败: " + err.Error()})
 		return
 	}
+	h.invalidatePastStatsCache()
 	log.Printf("[admin-audit] user=%q ip=%s action=end_room target=%s result=ok", adminUser, extractClientIP(r), req.RoomID)
 	writeJSON(w, http.StatusOK, map[string]any{"status": true, "msg": "会议已结束"})
+}
+
+func (h *AdminHandler) invalidatePastStatsCache() {
+	h.pastStatsMu.Lock()
+	clear(h.pastStatsCache)
+	h.pastStatsMu.Unlock()
 }
 
 func (h *AdminHandler) handleJoinLink(w http.ResponseWriter, r *http.Request, adminUser string) {

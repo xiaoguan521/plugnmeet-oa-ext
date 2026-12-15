@@ -26,7 +26,7 @@ type prober struct {
 	pnmInternalURL string
 	natsMonURL     string
 	mariadbAddr    string
-	nginxAddr      string
+	nginxAddrs     []string
 	redisClient    *redis.Client
 	httpClient     *http.Client
 	startedAt      time.Time
@@ -37,7 +37,7 @@ func newProber(pnmInternalURL string, redisClient *redis.Client, startedAt time.
 		pnmInternalURL: strings.TrimRight(strings.TrimSpace(pnmInternalURL), "/"),
 		natsMonURL:     "http://nats:8222/varz",
 		mariadbAddr:    "mariadb:3306",
-		nginxAddr:      "nginx:80",
+		nginxAddrs:     []string{"nginx:443", "nginx:80"},
 		redisClient:    redisClient,
 		httpClient: &http.Client{
 			Timeout: 2500 * time.Millisecond,
@@ -96,12 +96,12 @@ func (p *prober) probeAll(ctx context.Context) map[string]probeResult {
 		}()
 	}
 
-	// 5. nginx TCP
-	if p.nginxAddr != "" {
+	// 5. nginx TCP (try 443 first, fallback to 80)
+	if len(p.nginxAddrs) > 0 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			set(p.probeTCP(ctx, "nginx", p.nginxAddr, "HTTP 入口连通"))
+			set(p.probeTCPAny(ctx, "nginx", p.nginxAddrs, "入口端口连通"))
 		}()
 	}
 
@@ -148,6 +148,25 @@ func (p *prober) probeTCP(ctx context.Context, service, addr, okText string) pro
 	}
 	_ = conn.Close()
 	return probeResult{service: service, ok: true, latencyMs: lat, detail: fmt.Sprintf("%s (%dms)", okText, lat)}
+}
+
+func (p *prober) probeTCPAny(ctx context.Context, service string, addrs []string, okText string) probeResult {
+	var last probeResult
+	for _, addr := range addrs {
+		label := okText
+		if _, port, err := net.SplitHostPort(addr); err == nil && port != "" {
+			label = fmt.Sprintf("TCP %s 连通", port)
+		}
+		res := p.probeTCP(ctx, service, addr, label)
+		if res.ok {
+			return res
+		}
+		last = res
+	}
+	if last.service == "" {
+		return probeResult{service: service, ok: false, detail: "端口不可达"}
+	}
+	return last
 }
 
 func (p *prober) probeRedis(ctx context.Context) probeResult {

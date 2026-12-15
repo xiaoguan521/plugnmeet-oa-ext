@@ -120,7 +120,16 @@ func (s *hostSampler) sample(now time.Time) HostSnapshot {
 		snap.UptimeSec = up
 	}
 
-	if rx, tx, ifaces, err := readProcNetDev(filepath.Join(s.procRoot, "net", "dev")); err == nil {
+	netDevPath := filepath.Join(s.procRoot, "net", "dev")
+	if s.hostProcOK {
+		// In a non-host-network container, /host/proc/net resolves to self/net (container namespace).
+		// PID 1 lives in the host root network namespace, so /host/proc/1/net/dev reflects real NIC traffic.
+		pid1NetDev := filepath.Join(s.procRoot, "1", "net", "dev")
+		if _, err := os.Stat(pid1NetDev); err == nil {
+			netDevPath = pid1NetDev
+		}
+	}
+	if rx, tx, ifaces, err := readProcNetDev(netDevPath); err == nil {
 		snap.NetRxBytesTotal = rx
 		snap.NetTxBytesTotal = tx
 		snap.NetInterfaces = ifaces

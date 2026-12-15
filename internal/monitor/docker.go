@@ -137,6 +137,15 @@ func (d *dockerClient) getJSON(ctx context.Context, path string, out any) error 
 	return json.Unmarshal(body, out)
 }
 
+func isExclusivePlugNmeetService(service string) bool {
+	switch service {
+	case "livekit", "coturn", "plugnmeet-server", "plugnmeet-recorder", "plugnmeet-oa-ext":
+		return true
+	default:
+		return strings.HasPrefix(service, "plugnmeet")
+	}
+}
+
 func isPlugNmeetContainer(c dockerContainerSummary) (string, bool) {
 	project := strings.ToLower(strings.TrimSpace(c.Labels["com.docker.compose.project"]))
 	service := strings.ToLower(strings.TrimSpace(c.Labels["com.docker.compose.service"]))
@@ -151,6 +160,14 @@ func isPlugNmeetContainer(c dockerContainerSummary) (string, bool) {
 			service = inferServiceName(lowerName)
 		}
 		return service, true
+	}
+	// If the container explicitly belongs to another compose project, only match exclusive media/pnm services
+	// so we don't accidentally pull in unrelated nginx/redis/mariadb containers on the same host.
+	if project != "" {
+		if isExclusivePlugNmeetService(service) {
+			return service, true
+		}
+		return "", false
 	}
 	if _, known := servicePriority[service]; known {
 		return service, true
@@ -230,7 +247,7 @@ func (d *dockerClient) fetchComponents(ctx context.Context, now time.Time) ([]Co
 						status.State = "unhealthy"
 					}
 				}
-				if status.State == "running" && insp.State.StartedAt != "" {
+				if (status.State == "running" || status.State == "unhealthy") && insp.State.StartedAt != "" {
 					if started, perr := time.Parse(time.RFC3339Nano, insp.State.StartedAt); perr == nil && !started.IsZero() && started.Year() > 2000 {
 						up := int64(now.Sub(started).Seconds())
 						if up > 0 {
