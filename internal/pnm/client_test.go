@@ -83,6 +83,10 @@ func TestAdminClientAPIs_ProtojsonStringsAndNotFound(t *testing.T) {
 			_, _ = w.Write([]byte(`{"status":true,"msg":"success","status_code":"SUCCESS","token":"dl-abc"}`))
 		case "/auth/recording/delete":
 			_, _ = w.Write([]byte(`{"status":true,"msg":"success","status_code":"SUCCESS"}`))
+		case "/auth/artifact/getDownloadToken":
+			_, _ = w.Write([]byte(`{"status":true,"msg":"success","status_code":"SUCCESS","token":"art-tok-1"}`))
+		case "/download/artifact/art-tok-1":
+			_, _ = w.Write([]byte(`{"room":{"room_id":"r1","room_total_users":"3"},"users":[{"user_id":"u1","name":"张三","is_admin":true}]}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -115,5 +119,13 @@ func TestAdminClientAPIs_ProtojsonStringsAndNotFound(t *testing.T) {
 	}
 	if err := c.DeleteRecording(ctx, "rec-1"); err != nil {
 		t.Fatalf("DeleteRecording failed: %v", err)
+	}
+	artTok, err := c.GetArtifactDownloadToken(ctx, "art-1")
+	if err != nil || artTok != "art-tok-1" {
+		t.Fatalf("GetArtifactDownloadToken unexpected: %q err=%v", artTok, err)
+	}
+	artBody, err := c.DownloadArtifact(ctx, artTok)
+	if err != nil || len(artBody) == 0 {
+		t.Fatalf("DownloadArtifact failed: %v", err)
 	}
 }

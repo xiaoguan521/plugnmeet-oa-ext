@@ -7,8 +7,11 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -49,9 +52,12 @@ type fakePNM struct {
 	broadcasts     []pnm.BroadcastToRoomReq
 	pastRoomsRes   *pnm.FetchPastRoomsResult
 	recordingsRes  *pnm.FetchRecordingsResult
-	deletedRecIDs  []string
-	deleteRecErr   map[string]error
-	downloadTokens map[string]string
+	deletedRecIDs   []string
+	deleteRecErr    map[string]error
+	downloadTokens  map[string]string
+	artifactFiles   map[string][]byte
+	artifactCalls   int
+	artifactCallsMu sync.Mutex
 }
 
 func (f *fakePNM) CreateRoom(_ context.Context, req pnm.CreateRoomReq) (*pnm.RoomInfo, error) {
@@ -127,6 +133,28 @@ func (f *fakePNM) DeleteRecording(_ context.Context, recordID string) error {
 	}
 	f.deletedRecIDs = append(f.deletedRecIDs, recordID)
 	return nil
+}
+
+func (f *fakePNM) GetArtifactDownloadToken(_ context.Context, artifactID string) (string, error) {
+	f.artifactCallsMu.Lock()
+	f.artifactCalls++
+	f.artifactCallsMu.Unlock()
+	if f.artifactFiles != nil {
+		if _, ok := f.artifactFiles[artifactID]; ok {
+			return "art-tok-" + artifactID, nil
+		}
+	}
+	return "", errors.New("artifact not found")
+}
+
+func (f *fakePNM) DownloadArtifact(_ context.Context, token string) ([]byte, error) {
+	aid := strings.TrimPrefix(token, "art-tok-")
+	if f.artifactFiles != nil {
+		if b, ok := f.artifactFiles[aid]; ok {
+			return b, nil
+		}
+	}
+	return nil, errors.New("artifact file missing")
 }
 
 type fakeOA struct {

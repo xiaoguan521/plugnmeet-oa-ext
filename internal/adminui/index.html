@@ -364,8 +364,8 @@
                 <th>会议号</th>
                 <th>会议主题</th>
                 <th>开始时间</th>
-                <th>结束时间</th>
-                <th>参会人数</th>
+                <th>结束时间 / 时长</th>
+                <th>累计参会人数</th>
                 <th>操作</th>
               </tr>
             </thead>
@@ -409,6 +409,8 @@
         pastFrom: 0,
         pastLimit: 20,
         pastTotal: 0,
+        pastRooms: [],
+        expandedPastRooms: new Set(),
         timer: null,
       };
 
@@ -448,12 +450,25 @@
       function fmtDuration(startUnix) {
         if (!startUnix) return '-';
         const sec = Math.max(0, Math.floor(Date.now() / 1000) - Number(startUnix));
-        const h = Math.floor(sec / 3600);
-        const m = Math.floor((sec % 3600) / 60);
-        const s = sec % 60;
+        return fmtSeconds(sec);
+      }
+
+      function fmtSeconds(sec) {
+        const s0 = Math.max(0, Math.floor(Number(sec || 0)));
+        const h = Math.floor(s0 / 3600);
+        const m = Math.floor((s0 % 3600) / 60);
+        const s = s0 % 60;
         if (h > 0) return `${h}小时${m}分`;
         if (m > 0) return `${m}分${s}秒`;
         return `${s}秒`;
+      }
+
+      function fmtSpan(startVal, endVal) {
+        if (!startVal || !endVal) return '';
+        const a = new Date(startVal).getTime();
+        const b = new Date(endVal).getTime();
+        if (isNaN(a) || isNaN(b) || b < a) return '';
+        return fmtSeconds((b - a) / 1000);
       }
 
       function fmtSizeMB(mb) {
@@ -1125,29 +1140,60 @@
           const res = await api('/rooms/past?' + qs.toString());
           const d = res.data;
           state.pastTotal = d.total || 0;
-          renderPastRooms(d.rooms || []);
+          state.pastRooms = d.rooms || [];
+          renderPastRooms();
         } catch (err) {
           toast(err.message, 'err');
         }
       }
 
-      function renderPastRooms(rooms) {
+      function renderPastRooms() {
+        const rooms = state.pastRooms || [];
         const tbody = $('pastBody');
         if (rooms.length === 0) {
           tbody.innerHTML = '<tr><td colspan="6" class="empty">暂无历史会议记录</td></tr>';
         } else {
-          tbody.innerHTML = rooms.map((r) => `
-            <tr>
-              <td class="mono">${esc(r.room_id)}</td>
-              <td style="font-weight:500">${esc(r.room_title || '-')}</td>
-              <td>${fmtTime(r.created)}</td>
-              <td>${fmtTime(r.ended)}</td>
-              <td>${r.joined_participants ?? 0} 人</td>
-              <td>
-                <button class="btn btn-sm" data-act="view-room-recs" data-room="${esc(r.room_id)}">查看录像</button>
-              </td>
-            </tr>
-          `).join('');
+          tbody.innerHTML = rooms.map((r) => {
+            const key = r.room_sid || (r.room_id + '@' + r.created);
+            const expanded = state.expandedPastRooms.has(key);
+            const participants = r.participants || [];
+            const spanText = fmtSpan(r.created, r.ended);
+            let countCell;
+            if (r.has_analytics || participants.length > 0) {
+              countCell = `<button class="btn btn-sm" data-act="toggle-past-users" data-key="${esc(key)}">${r.joined_participants ?? participants.length} 人 ${expanded ? '▲' : '▼'}</button>`;
+            } else if ((r.joined_participants ?? 0) > 0) {
+              countCell = `${r.joined_participants} 人`;
+            } else {
+              countCell = '<span class="muted" title="该会议未生成参会统计数据">-</span>';
+            }
+
+            let row = `
+              <tr>
+                <td class="mono">${esc(r.room_id)}</td>
+                <td style="font-weight:500">${esc(r.room_title || '-')}</td>
+                <td>${fmtTime(r.created)}</td>
+                <td>
+                  <div>${fmtTime(r.ended)}</div>
+                  ${spanText ? `<div class="muted">时长 ${spanText}</div>` : ''}
+                </td>
+                <td>${countCell}</td>
+                <td>
+                  <button class="btn btn-sm" data-act="view-room-recs" data-room="${esc(r.room_id)}">查看录像</button>
+                </td>
+              </tr>
+            `;
+            if (expanded) {
+              const pHTML = participants.length === 0
+                ? '<span class="muted">本场会议全程无人加入</span>'
+                : participants.map((p) => `
+                    <span class="pill ${p.is_admin ? 'pill-host' : 'pill-guest'}">
+                      ${esc(p.name || p.identity)} (${esc(p.identity)})${p.is_admin ? ' · 主持人' : ''}
+                    </span>
+                  `).join('');
+              row += `<tr><td colspan="6" style="padding-top:4px"><div class="participants-box">${pHTML}</div></td></tr>`;
+            }
+            return row;
+          }).join('');
         }
         const page = Math.floor(state.pastFrom / state.pastLimit) + 1;
         const totalPages = Math.max(1, Math.ceil(state.pastTotal / state.pastLimit));
@@ -1157,12 +1203,20 @@
       }
 
       $('pastBody').addEventListener('click', (e) => {
-        const btn = e.target.closest('button[data-act="view-room-recs"]');
+        const btn = e.target.closest('button[data-act]');
         if (!btn) return;
-        $('recRoomFilter').value = btn.dataset.room;
-        $('recAgeFilter').value = '0';
-        state.recFrom = 0;
-        switchTab('recordings');
+        const act = btn.dataset.act;
+        if (act === 'toggle-past-users') {
+          const key = btn.dataset.key;
+          if (state.expandedPastRooms.has(key)) state.expandedPastRooms.delete(key);
+          else state.expandedPastRooms.add(key);
+          renderPastRooms();
+        } else if (act === 'view-room-recs') {
+          $('recRoomFilter').value = btn.dataset.room;
+          $('recAgeFilter').value = '0';
+          state.recFrom = 0;
+          switchTab('recordings');
+        }
       });
 
       $('pastSearchBtn').addEventListener('click', () => { state.pastFrom = 0; loadPastRooms(); });

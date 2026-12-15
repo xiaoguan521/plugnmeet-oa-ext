@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -52,6 +53,46 @@ type Client interface {
 	FetchRecordings(ctx context.Context, req FetchRecordingsReq) (*FetchRecordingsResult, error)
 	GetRecordingDownloadToken(ctx context.Context, recordID string) (string, error)
 	DeleteRecording(ctx context.Context, recordID string) error
+	GetArtifactDownloadToken(ctx context.Context, artifactID string) (string, error)
+	DownloadArtifact(ctx context.Context, token string) ([]byte, error)
+}
+
+// IsInternalUser reports whether userID belongs to a built-in PlugNmeet bot/agent
+// that should be excluded from human participant counts.
+func IsInternalUser(userID string) bool {
+	if userID == "" {
+		return false
+	}
+	if userID == "RECORDER_BOT" || userID == "RTMP_BOT" {
+		return true
+	}
+	for _, prefix := range []string{"ingres_", "pnm_agent-", "pnm_tts_agent-"} {
+		if strings.HasPrefix(userID, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+type AnalyticsResult struct {
+	Room  *AnalyticsRoomInfo  `json:"room"`
+	Users []AnalyticsUserInfo `json:"users"`
+}
+
+type AnalyticsRoomInfo struct {
+	RoomID         string    `json:"room_id"`
+	RoomTitle      string    `json:"room_title"`
+	RoomTotalUsers FlexInt64 `json:"room_total_users"`
+	RoomCreation   FlexInt64 `json:"room_creation"`
+	RoomEnded      FlexInt64 `json:"room_ended"`
+	RoomDuration   FlexInt64 `json:"room_duration"`
+}
+
+type AnalyticsUserInfo struct {
+	UserID   string `json:"user_id"`
+	Name     string `json:"name"`
+	IsAdmin  bool   `json:"is_admin"`
+	ExUserID string `json:"ex_user_id,omitempty"`
 }
 
 type HTTPClient struct {
@@ -510,6 +551,39 @@ func (c *HTTPClient) DeleteRecording(ctx context.Context, recordID string) error
 		return fmt.Errorf("plugnmeet deleteRecording failed (%s): %s", res.StatusCode, res.Msg)
 	}
 	return nil
+}
+
+func (c *HTTPClient) GetArtifactDownloadToken(ctx context.Context, artifactID string) (string, error) {
+	var res getDownloadTokenAPIRes
+	if err := c.doAuthPost(ctx, "/auth/artifact/getDownloadToken", map[string]string{"artifact_id": artifactID}, &res); err != nil {
+		return "", err
+	}
+	if !res.Status || res.Token == "" {
+		return "", fmt.Errorf("plugnmeet getArtifactDownloadToken failed (%s): %s", res.StatusCode, res.Msg)
+	}
+	return res.Token, nil
+}
+
+func (c *HTTPClient) DownloadArtifact(ctx context.Context, token string) ([]byte, error) {
+	u := strings.TrimRight(c.baseURL, "/") + "/download/artifact/" + url.PathEscape(token)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, fmt.Errorf("build download artifact request: %w", err)
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("download artifact: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, fmt.Errorf("read artifact body: %w", err)
+	}
+	if resp.StatusCode >= 400 {
+		return nil, fmt.Errorf("download artifact HTTP %d: %s", resp.StatusCode, string(body))
+	}
+	return body, nil
 }
 
 func (c *HTTPClient) doAuthPost(ctx context.Context, path string, payload any, out any) error {

@@ -240,3 +240,124 @@ func TestAdminLoginLockoutAndSessionFlow(t *testing.T) {
 		t.Fatalf("logout expected 200, got %d", logoutRec.Code)
 	}
 }
+
+func TestAdminParticipantCounts_ActiveRealtimeAndPastAnalyticsCache(t *testing.T) {
+	mux, fp, _, _ := newTestAdminMux(true, "pass123")
+
+	loginReq := httptest.NewRequest(http.MethodPost, "/ext/admin/api/login", strings.NewReader(`{"username":"opsadmin","password":"pass123"}`))
+	loginRec := httptest.NewRecorder()
+	mux.ServeHTTP(loginRec, loginReq)
+	if loginRec.Code != http.StatusOK {
+		t.Fatalf("login failed: %d", loginRec.Code)
+	}
+	cookie := loginRec.Result().Cookies()[0]
+
+	// 1. Active room: stale DB JoinedParticipants=9 should be ignored; RECORDER_BOT should be excluded.
+	fp.activeRooms = []*pnm.ActiveRoomInfo{
+		{
+			RoomInfo: pnm.RoomInfo{
+				RoomID:             "room-live",
+				SID:                "sid-live",
+				RoomTitle:          "实时会议",
+				JoinedParticipants: 9,
+				IsRecording:        1,
+			},
+			Participants: []pnm.ActiveParticipant{
+				{Identity: "u1", Name: "张三", IsAdmin: true},
+				{Identity: "u2", Name: "李四", IsAdmin: false},
+				{Identity: "RECORDER_BOT", Name: "Recorder", IsAdmin: false},
+			},
+		},
+	}
+	actReq := httptest.NewRequest(http.MethodGet, "/ext/admin/api/rooms/active", nil)
+	actReq.AddCookie(cookie)
+	actRec := httptest.NewRecorder()
+	mux.ServeHTTP(actRec, actReq)
+	if actRec.Code != http.StatusOK {
+		t.Fatalf("active expected 200, got %d", actRec.Code)
+	}
+	var actResp struct {
+		Data struct {
+			TotalParticipants int64 `json:"total_participants"`
+			Rooms             []struct {
+				JoinedParticipants int64                  `json:"joined_participants"`
+				Participants       []adminParticipantItem `json:"participants"`
+			} `json:"rooms"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(actRec.Body.Bytes(), &actResp); err != nil {
+		t.Fatalf("decode active resp: %v", err)
+	}
+	if actResp.Data.TotalParticipants != 2 || len(actResp.Data.Rooms) != 1 || actResp.Data.Rooms[0].JoinedParticipants != 2 || len(actResp.Data.Rooms[0].Participants) != 2 {
+		t.Fatalf("expected 2 real active participants excluding RECORDER_BOT, got %+v", actResp.Data)
+	}
+
+	// 2. Past rooms: DB joined_participants is 0, real count comes from analytics artifact and is cached.
+	fp.pastRoomsRes = &pnm.FetchPastRoomsResult{
+		TotalRooms: 2,
+		Limit:      20,
+		RoomsList: []pnm.PastRoomInfo{
+			{
+				RoomID:             "room-past-1",
+				RoomSID:            "sid-past-1",
+				RoomTitle:          "已结束例会",
+				JoinedParticipants: 0,
+				Created:            "2026-12-14T10:00:00Z",
+				Ended:              "2026-12-14T10:35:00Z",
+				AnalyticsFileID:    "art-1",
+			},
+			{
+				RoomID:             "room-past-no-art",
+				RoomSID:            "sid-past-2",
+				RoomTitle:          "无统计文件会议",
+				JoinedParticipants: 0,
+				Created:            "2026-12-13T10:00:00Z",
+				Ended:              "2026-12-13T10:10:00Z",
+			},
+		},
+	}
+	fp.artifactFiles = map[string][]byte{
+		"art-1": []byte(`{
+			"room": {"room_id":"room-past-1","room_total_users":"4"},
+			"users": [
+				{"user_id":"u2","name":"李四","is_admin":false},
+				{"user_id":"u1","name":"张三","is_admin":true,"ex_user_id":"oa_1"},
+				{"user_id":"u3","name":"王五","is_admin":false},
+				{"user_id":"RECORDER_BOT","name":"Recorder","is_admin":false}
+			]
+		}`),
+	}
+
+	for call := 1; call <= 2; call++ {
+		pastReq := httptest.NewRequest(http.MethodGet, "/ext/admin/api/rooms/past", nil)
+		pastReq.AddCookie(cookie)
+		pastRec := httptest.NewRecorder()
+		mux.ServeHTTP(pastRec, pastReq)
+		if pastRec.Code != http.StatusOK {
+			t.Fatalf("call %d past rooms expected 200, got %d", call, pastRec.Code)
+		}
+		var pastResp struct {
+			Data struct {
+				Rooms []adminPastRoomItem `json:"rooms"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(pastRec.Body.Bytes(), &pastResp); err != nil {
+			t.Fatalf("decode past resp: %v", err)
+		}
+		if len(pastResp.Data.Rooms) != 2 {
+			t.Fatalf("expected 2 past rooms, got %d", len(pastResp.Data.Rooms))
+		}
+		r1 := pastResp.Data.Rooms[0]
+		if !r1.HasAnalytics || r1.JoinedParticipants != 3 || len(r1.Participants) != 3 || r1.Participants[0].Name != "张三" || !r1.Participants[0].IsAdmin {
+			t.Fatalf("call %d unexpected enriched past room 1: %+v", call, r1)
+		}
+		r2 := pastResp.Data.Rooms[1]
+		if r2.HasAnalytics || r2.JoinedParticipants != 0 {
+			t.Fatalf("call %d unexpected past room 2 without analytics: %+v", call, r2)
+		}
+	}
+
+	if fp.artifactCalls != 1 {
+		t.Fatalf("expected analytics artifact to be fetched once and cached, got %d calls", fp.artifactCalls)
+	}
+}

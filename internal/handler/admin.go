@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -12,6 +13,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -27,6 +29,7 @@ const (
 	adminSessionCookieName = "pnm_admin_session"
 	adminMaxLoginFailures  = 5
 	adminLockoutWindow     = 5 * time.Minute
+	adminMaxAnalyticsCache = 2000
 )
 
 type AdminHandler struct {
@@ -38,6 +41,14 @@ type AdminHandler struct {
 
 	loginMu   sync.Mutex
 	loginFail map[string]*loginAttempt
+
+	analyticsMu    sync.RWMutex
+	analyticsCache map[string]*pastRoomAnalytics
+}
+
+type pastRoomAnalytics struct {
+	TotalParticipants int64
+	Participants      []adminParticipantItem
 }
 
 type loginAttempt struct {
@@ -56,12 +67,13 @@ func NewAdminHandler(cfg *config.Config, pnmClient pnm.Client, roomStore store.R
 	// either immediately invalidates all existing admin sessions.
 	sum := sha256.Sum256([]byte("pnm-admin-session:" + cfg.PlugNmeet.Secret + ":" + cfg.Admin.Password))
 	return &AdminHandler{
-		cfg:       cfg,
-		pnm:       pnmClient,
-		store:     roomStore,
-		now:       time.Now,
-		signKey:   sum[:],
-		loginFail: make(map[string]*loginAttempt),
+		cfg:            cfg,
+		pnm:            pnmClient,
+		store:          roomStore,
+		now:            time.Now,
+		signKey:        sum[:],
+		loginFail:      make(map[string]*loginAttempt),
+		analyticsCache: make(map[string]*pastRoomAnalytics),
 	}
 }
 
@@ -286,6 +298,9 @@ func (h *AdminHandler) handleActiveRooms(w http.ResponseWriter, r *http.Request,
 		}
 		participants := make([]adminParticipantItem, 0, len(rm.Participants))
 		for _, p := range rm.Participants {
+			if pnm.IsInternalUser(p.Identity) {
+				continue
+			}
 			participants = append(participants, adminParticipantItem{
 				Identity: p.Identity,
 				ExUserID: p.ExUserID,
@@ -297,14 +312,11 @@ func (h *AdminHandler) handleActiveRooms(w http.ResponseWriter, r *http.Request,
 			RoomID:             rm.RoomInfo.RoomID,
 			SID:                rm.RoomInfo.SID,
 			RoomTitle:          rm.RoomInfo.RoomTitle,
-			JoinedParticipants: int64(rm.RoomInfo.JoinedParticipants),
+			JoinedParticipants: int64(len(participants)),
 			IsRecording:        rm.RoomInfo.IsRecording == 1,
 			IsBreakoutRoom:     rm.RoomInfo.IsBreakoutRoom == 1,
 			CreationTime:       int64(rm.RoomInfo.CreationTime),
 			Participants:       participants,
-		}
-		if item.JoinedParticipants == 0 && len(rm.Participants) > 0 {
-			item.JoinedParticipants = int64(len(rm.Participants))
 		}
 		if h.store != nil {
 			if meta, mErr := h.store.GetRoom(r.Context(), rm.RoomInfo.RoomID); mErr == nil && meta != nil {
@@ -578,6 +590,85 @@ func (h *AdminHandler) handleQuickCreate(w http.ResponseWriter, r *http.Request,
 	})
 }
 
+type adminPastRoomItem struct {
+	RoomTitle          string                 `json:"room_title"`
+	RoomID             string                 `json:"room_id"`
+	RoomSID            string                 `json:"room_sid"`
+	JoinedParticipants int64                  `json:"joined_participants"`
+	HasAnalytics       bool                   `json:"has_analytics"`
+	Participants       []adminParticipantItem `json:"participants,omitempty"`
+	WebhookURL         string                 `json:"webhook_url,omitempty"`
+	Created            string                 `json:"created"`
+	Ended              string                 `json:"ended"`
+	AnalyticsFileID    string                 `json:"analytics_file_id,omitempty"`
+}
+
+func (h *AdminHandler) fetchPastRoomAnalytics(ctx context.Context, artifactID string) (*pastRoomAnalytics, error) {
+	if artifactID == "" {
+		return nil, nil
+	}
+	h.analyticsMu.RLock()
+	cached, ok := h.analyticsCache[artifactID]
+	h.analyticsMu.RUnlock()
+	if ok {
+		return cached, nil
+	}
+
+	token, err := h.pnm.GetArtifactDownloadToken(ctx, artifactID)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := h.pnm.DownloadArtifact(ctx, token)
+	if err != nil {
+		return nil, err
+	}
+	var parsed pnm.AnalyticsResult
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return nil, err
+	}
+
+	participants := make([]adminParticipantItem, 0, len(parsed.Users))
+	for _, u := range parsed.Users {
+		if pnm.IsInternalUser(u.UserID) {
+			continue
+		}
+		participants = append(participants, adminParticipantItem{
+			Identity: u.UserID,
+			ExUserID: u.ExUserID,
+			Name:     u.Name,
+			IsAdmin:  u.IsAdmin,
+		})
+	}
+	sort.Slice(participants, func(i, j int) bool {
+		if participants[i].IsAdmin != participants[j].IsAdmin {
+			return participants[i].IsAdmin
+		}
+		if participants[i].Name != participants[j].Name {
+			return participants[i].Name < participants[j].Name
+		}
+		return participants[i].Identity < participants[j].Identity
+	})
+
+	total := int64(len(participants))
+	if total == 0 && len(parsed.Users) == 0 && parsed.Room != nil && int64(parsed.Room.RoomTotalUsers) > 0 {
+		total = int64(parsed.Room.RoomTotalUsers)
+	}
+
+	entry := &pastRoomAnalytics{
+		TotalParticipants: total,
+		Participants:      participants,
+	}
+
+	h.analyticsMu.Lock()
+	if len(h.analyticsCache) >= adminMaxAnalyticsCache {
+		h.analyticsCache = make(map[string]*pastRoomAnalytics, 64)
+	}
+	h.analyticsCache[artifactID] = entry
+	h.analyticsMu.Unlock()
+
+	return entry, nil
+}
+
 func (h *AdminHandler) handlePastRooms(w http.ResponseWriter, r *http.Request, _ string) {
 	if r.Method != http.MethodGet {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"status": false, "msg": "method not allowed"})
@@ -607,6 +698,48 @@ func (h *AdminHandler) handlePastRooms(w http.ResponseWriter, r *http.Request, _
 		return
 	}
 
+	items := make([]adminPastRoomItem, len(res.RoomsList))
+	for i, pr := range res.RoomsList {
+		items[i] = adminPastRoomItem{
+			RoomTitle:          pr.RoomTitle,
+			RoomID:             pr.RoomID,
+			RoomSID:            pr.RoomSID,
+			JoinedParticipants: int64(pr.JoinedParticipants),
+			WebhookURL:         pr.WebhookURL,
+			Created:            pr.Created,
+			Ended:              pr.Ended,
+			AnalyticsFileID:    pr.AnalyticsFileID,
+		}
+	}
+
+	// Enrich past rooms with real cumulative participant counts & member lists from
+	// plugNmeet's MEETING_ANALYTICS artifact (DB joined_participants drops to 0 on room end).
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 5)
+	for i := range items {
+		artifactID := strings.TrimSpace(items[i].AnalyticsFileID)
+		if artifactID == "" {
+			continue
+		}
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(idx int, aid string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			stats, aErr := h.fetchPastRoomAnalytics(r.Context(), aid)
+			if aErr != nil {
+				log.Printf("[admin] load past room analytics room_id=%s artifact_id=%s failed: %v", items[idx].RoomID, aid, aErr)
+				return
+			}
+			if stats != nil {
+				items[idx].HasAnalytics = true
+				items[idx].JoinedParticipants = stats.TotalParticipants
+				items[idx].Participants = stats.Participants
+			}
+		}(i, artifactID)
+	}
+	wg.Wait()
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status": true,
 		"msg":    "success",
@@ -614,7 +747,7 @@ func (h *AdminHandler) handlePastRooms(w http.ResponseWriter, r *http.Request, _
 			"total": int64(res.TotalRooms),
 			"from":  res.From,
 			"limit": res.Limit,
-			"rooms": res.RoomsList,
+			"rooms": items,
 		},
 	})
 }
