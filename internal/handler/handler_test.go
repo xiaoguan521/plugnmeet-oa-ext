@@ -40,11 +40,18 @@ func (m *memStore) GetRoom(_ context.Context, roomID string) (*store.RoomHookMet
 }
 
 type fakePNM struct {
-	lastCreateReq pnm.CreateRoomReq
-	createCalled  int
-	tokenReqs     []pnm.GetJoinTokenReq
-	activeRoom    *pnm.ActiveRoomInfo
-	activeRooms   []*pnm.ActiveRoomInfo
+	lastCreateReq  pnm.CreateRoomReq
+	createCalled   int
+	tokenReqs      []pnm.GetJoinTokenReq
+	activeRoom     *pnm.ActiveRoomInfo
+	activeRooms    []*pnm.ActiveRoomInfo
+	endedRoomIDs   []string
+	broadcasts     []pnm.BroadcastToRoomReq
+	pastRoomsRes   *pnm.FetchPastRoomsResult
+	recordingsRes  *pnm.FetchRecordingsResult
+	deletedRecIDs  []string
+	deleteRecErr   map[string]error
+	downloadTokens map[string]string
 }
 
 func (f *fakePNM) CreateRoom(_ context.Context, req pnm.CreateRoomReq) (*pnm.RoomInfo, error) {
@@ -77,6 +84,49 @@ func (f *fakePNM) GetActiveRoomsInfo(_ context.Context) ([]*pnm.ActiveRoomInfo, 
 		return []*pnm.ActiveRoomInfo{f.activeRoom}, nil
 	}
 	return []*pnm.ActiveRoomInfo{}, nil
+}
+
+func (f *fakePNM) EndRoom(_ context.Context, roomID string) error {
+	f.endedRoomIDs = append(f.endedRoomIDs, roomID)
+	return nil
+}
+
+func (f *fakePNM) BroadcastToRoom(_ context.Context, req pnm.BroadcastToRoomReq) error {
+	f.broadcasts = append(f.broadcasts, req)
+	return nil
+}
+
+func (f *fakePNM) FetchPastRooms(_ context.Context, req pnm.FetchPastRoomsReq) (*pnm.FetchPastRoomsResult, error) {
+	if f.pastRoomsRes != nil {
+		return f.pastRoomsRes, nil
+	}
+	return &pnm.FetchPastRoomsResult{From: req.From, Limit: req.Limit, RoomsList: []pnm.PastRoomInfo{}}, nil
+}
+
+func (f *fakePNM) FetchRecordings(_ context.Context, req pnm.FetchRecordingsReq) (*pnm.FetchRecordingsResult, error) {
+	if f.recordingsRes != nil {
+		return f.recordingsRes, nil
+	}
+	return &pnm.FetchRecordingsResult{From: req.From, Limit: req.Limit, RecordingsList: []pnm.RecordingInfo{}}, nil
+}
+
+func (f *fakePNM) GetRecordingDownloadToken(_ context.Context, recordID string) (string, error) {
+	if f.downloadTokens != nil {
+		if tok, ok := f.downloadTokens[recordID]; ok {
+			return tok, nil
+		}
+	}
+	return "dl-tok-" + recordID, nil
+}
+
+func (f *fakePNM) DeleteRecording(_ context.Context, recordID string) error {
+	if f.deleteRecErr != nil {
+		if err := f.deleteRecErr[recordID]; err != nil {
+			return err
+		}
+	}
+	f.deletedRecIDs = append(f.deletedRecIDs, recordID)
+	return nil
 }
 
 type fakeOA struct {

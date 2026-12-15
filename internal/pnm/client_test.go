@@ -55,3 +55,65 @@ func TestGetActiveRoomsInfo_NotFoundAndParticipantsParse(t *testing.T) {
 		t.Fatalf("unexpected active rooms admin detection: %+v", rooms)
 	}
 }
+
+func TestAdminClientAPIs_ProtojsonStringsAndNotFound(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/auth/room/endRoom":
+			_, _ = w.Write([]byte(`{"status":true,"msg":"success","status_code":"SUCCESS"}`))
+		case "/auth/room/broadcastToRoom":
+			_, _ = w.Write([]byte(`{"status":true,"msg":"success","status_code":"SUCCESS"}`))
+		case "/auth/room/fetchPastRooms":
+			_, _ = w.Write([]byte(`{
+				"status":true,"msg":"success","status_code":"SUCCESS",
+				"result":{
+					"total_rooms":"2","from":0,"limit":20,"order_by":"DESC",
+					"rooms_list":[{"room_id":"r1","room_title":"周会","joined_participants":"5","created":"2026-12-14 10:00:00","ended":"2026-12-14 11:00:00"}]
+				}
+			}`))
+		case "/auth/recording/fetch":
+			_, _ = w.Write([]byte(`{
+				"status":true,"msg":"success","status_code":"SUCCESS",
+				"result":{
+					"total_recordings":"1","from":0,"limit":20,"order_by":"DESC",
+					"recordings_list":[{"record_id":"rec-1","room_id":"r1","file_size":42.5,"creation_time":"1765435200"}]
+				}
+			}`))
+		case "/auth/recording/getDownloadToken":
+			_, _ = w.Write([]byte(`{"status":true,"msg":"success","status_code":"SUCCESS","token":"dl-abc"}`))
+		case "/auth/recording/delete":
+			_, _ = w.Write([]byte(`{"status":true,"msg":"success","status_code":"SUCCESS"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c := NewHTTPClient(srv.URL, "plugnmeet", "sec", 5*time.Second)
+	ctx := context.Background()
+
+	if err := c.EndRoom(ctx, "r1"); err != nil {
+		t.Fatalf("EndRoom failed: %v", err)
+	}
+	if err := c.BroadcastToRoom(ctx, BroadcastToRoomReq{
+		RoomID:          "r1",
+		NotificationMsg: &BroadcastToRoomNotificationMsg{Text: "notice", Type: "NATS_SYSTEM_NOTIFICATION_INFO"},
+	}); err != nil {
+		t.Fatalf("BroadcastToRoom failed: %v", err)
+	}
+	past, err := c.FetchPastRooms(ctx, FetchPastRoomsReq{})
+	if err != nil || int64(past.TotalRooms) != 2 || len(past.RoomsList) != 1 || int64(past.RoomsList[0].JoinedParticipants) != 5 {
+		t.Fatalf("FetchPastRooms unexpected: %+v err=%v", past, err)
+	}
+	recs, err := c.FetchRecordings(ctx, FetchRecordingsReq{})
+	if err != nil || int64(recs.TotalRecordings) != 1 || len(recs.RecordingsList) != 1 || int64(recs.RecordingsList[0].CreationTime) != 1765435200 {
+		t.Fatalf("FetchRecordings unexpected: %+v err=%v", recs, err)
+	}
+	tok, err := c.GetRecordingDownloadToken(ctx, "rec-1")
+	if err != nil || tok != "dl-abc" {
+		t.Fatalf("GetRecordingDownloadToken unexpected: %q err=%v", tok, err)
+	}
+	if err := c.DeleteRecording(ctx, "rec-1"); err != nil {
+		t.Fatalf("DeleteRecording failed: %v", err)
+	}
+}

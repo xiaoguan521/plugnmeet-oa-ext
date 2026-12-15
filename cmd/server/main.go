@@ -77,6 +77,7 @@ func main() {
 
 	meetingHandler := handler.NewMeetingHandler(cfg, pnmClient, roomStore)
 	clientHandler := handler.NewClientHandler(cfg, pnmClient, oaClient, roomStore)
+	adminHandler := handler.NewAdminHandler(cfg, pnmClient, roomStore)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ext/healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -89,6 +90,7 @@ func main() {
 	mux.HandleFunc("/ext/client/meeting/share-info", clientHandler.HandleShareInfo)
 	mux.HandleFunc("/ext/client/meeting/public-info", clientHandler.HandlePublicMeetingInfo)
 	mux.HandleFunc("/ext/client/meeting/public-join", clientHandler.HandlePublicMeetingJoin)
+	adminHandler.RegisterRoutes(mux)
 
 	srv := &http.Server{
 		Addr:              cfg.Server.Listen,

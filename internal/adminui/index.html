@@ -1,0 +1,1163 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>视频会议运维管理后台</title>
+  <style>
+    :root {
+      --bg: #111317;
+      --surface: #1b1e24;
+      --surface-2: #242830;
+      --border: rgba(255, 255, 255, 0.09);
+      --text: #f3f4f6;
+      --muted: #9ca3af;
+      --primary: #006eff;
+      --primary-hover: #1a7dff;
+      --danger: #f54a45;
+      --danger-hover: #d9363e;
+      --success: #28c76f;
+      --warn: #f59e0b;
+      --radius: 12px;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; padding: 0; height: 100%;
+      background: var(--bg); color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+      font-size: 14px; line-height: 1.5;
+    }
+    button, input, select, textarea { font: inherit; color: inherit; }
+    .hidden { display: none !important; }
+
+    /* Login */
+    .login-wrap {
+      min-height: 100vh; display: flex; align-items: center; justify-content: center;
+      padding: 20px;
+      background: radial-gradient(circle at top right, rgba(0, 110, 255, 0.14), transparent 45%), var(--bg);
+    }
+    .login-card {
+      width: 100%; max-width: 380px; background: var(--surface);
+      border: 1px solid var(--border); border-radius: 16px; padding: 32px 28px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+    }
+    .login-title { margin: 0 0 6px; font-size: 20px; font-weight: 600; }
+    .login-sub { margin: 0 0 24px; color: var(--muted); font-size: 13px; }
+    .field { margin-bottom: 16px; }
+    .field label { display: block; margin-bottom: 6px; font-size: 13px; color: #d1d5db; }
+    .input, .select, .textarea {
+      width: 100%; background: var(--surface-2); border: 1px solid var(--border);
+      border-radius: 8px; padding: 9px 12px; outline: none; transition: border-color .15s;
+    }
+    .input:focus, .select:focus, .textarea:focus { border-color: var(--primary); }
+    .textarea { resize: vertical; min-height: 84px; }
+    .err-msg {
+      margin: 0 0 14px; padding: 9px 12px; border-radius: 8px; font-size: 13px;
+      background: rgba(245, 74, 69, 0.14); border: 1px solid rgba(245, 74, 69, 0.35); color: #fca5a5;
+    }
+
+    /* Buttons */
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      padding: 7px 14px; border-radius: 8px; border: 1px solid var(--border);
+      background: var(--surface-2); color: var(--text); cursor: pointer;
+      font-size: 13px; font-weight: 500; transition: all .15s; white-space: nowrap;
+    }
+    .btn:hover:not(:disabled) { background: #2e333d; }
+    .btn:disabled { opacity: .45; cursor: not-allowed; }
+    .btn-primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+    .btn-primary:hover:not(:disabled) { background: var(--primary-hover); }
+    .btn-danger { background: rgba(245, 74, 69, 0.14); border-color: rgba(245, 74, 69, 0.4); color: #fca5a5; }
+    .btn-danger:hover:not(:disabled) { background: var(--danger); border-color: var(--danger); color: #fff; }
+    .btn-danger-solid { background: var(--danger); border-color: var(--danger); color: #fff; }
+    .btn-danger-solid:hover:not(:disabled) { background: var(--danger-hover); }
+    .btn-sm { padding: 4px 10px; font-size: 12px; border-radius: 6px; }
+    .btn-block { width: 100%; padding: 10px 14px; font-size: 14px; }
+
+    /* Shell */
+    .topbar {
+      position: sticky; top: 0; z-index: 20; height: 58px;
+      background: rgba(27, 30, 36, 0.92); backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 0 24px; gap: 16px;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 16px; }
+    .brand-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--primary); box-shadow: 0 0 12px var(--primary); }
+    .badge-intranet {
+      font-size: 11px; padding: 2px 7px; border-radius: 99px;
+      background: rgba(40, 199, 111, 0.14); border: 1px solid rgba(40, 199, 111, 0.35); color: #6ee7b7;
+    }
+    .top-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .toggle-auto { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); cursor: pointer; user-select: none; }
+
+    .container { max-width: 1360px; margin: 0 auto; padding: 20px 24px 48px; }
+
+    /* Stats */
+    .stats {
+      display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-bottom: 20px;
+    }
+    @media (max-width: 820px) { .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    .stat-card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+      padding: 16px 18px;
+    }
+    .stat-label { font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+    .stat-val { font-size: 26px; font-weight: 700; letter-spacing: -0.5px; }
+    .stat-val.green { color: var(--success); }
+    .stat-val.blue { color: #60a5fa; }
+    .stat-val.red { color: #f87171; }
+
+    /* Tabs & Toolbar */
+    .tabs {
+      display: flex; align-items: center; gap: 6px; border-bottom: 1px solid var(--border);
+      margin-bottom: 16px;
+    }
+    .tab-btn {
+      padding: 10px 18px; background: transparent; border: none; border-bottom: 2px solid transparent;
+      color: var(--muted); cursor: pointer; font-size: 14px; font-weight: 500; transition: all .15s;
+    }
+    .tab-btn:hover { color: var(--text); }
+    .tab-btn.active { color: #fff; border-bottom-color: var(--primary); }
+
+    .panel {
+      background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+      overflow: hidden;
+    }
+    .toolbar {
+      display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+      gap: 10px; padding: 14px 16px; border-bottom: 1px solid var(--border);
+    }
+    .toolbar-left, .toolbar-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .search-input { width: 240px; padding: 7px 11px; font-size: 13px; }
+    .filter-select { width: auto; padding: 7px 10px; font-size: 13px; }
+
+    /* Table */
+    .table-wrap { width: 100%; overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; min-width: 780px; }
+    th, td {
+      padding: 12px 14px; text-align: left; border-bottom: 1px solid var(--border);
+      vertical-align: middle;
+    }
+    th { font-size: 12px; font-weight: 600; color: var(--muted); background: rgba(255, 255, 255, 0.02); }
+    tr:hover td { background: rgba(255, 255, 255, 0.02); }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; }
+    .muted { color: var(--muted); font-size: 12px; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 99px;
+      font-size: 11px; font-weight: 500;
+    }
+    .pill-rec { background: rgba(245, 74, 69, 0.16); color: #fca5a5; border: 1px solid rgba(245, 74, 69, 0.35); }
+    .pill-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--danger); }
+    .pill-host { background: rgba(0, 110, 255, 0.2); color: #93c5fd; }
+    .pill-guest { background: rgba(255, 255, 255, 0.08); color: #d1d5db; }
+    .actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .empty { padding: 48px 16px; text-align: center; color: var(--muted); }
+    .participants-box {
+      padding: 10px 14px; background: rgba(0, 0, 0, 0.22); border-radius: 8px;
+      display: flex; flex-wrap: wrap; gap: 8px;
+    }
+    .pager {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 12px 16px; font-size: 13px; color: var(--muted);
+    }
+
+    /* Modal */
+    .modal-mask {
+      position: fixed; inset: 0; z-index: 50; background: rgba(0, 0, 0, 0.68);
+      display: flex; align-items: center; justify-content: center; padding: 20px;
+    }
+    .modal {
+      width: 100%; max-width: 520px; background: var(--surface);
+      border: 1px solid var(--border); border-radius: 14px; overflow: hidden;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+    }
+    .modal.modal-lg { max-width: 820px; }
+    .modal-hd {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 14px 18px; border-bottom: 1px solid var(--border); font-weight: 600;
+    }
+    .modal-bd { padding: 18px; }
+    .modal-ft {
+      display: flex; align-items: center; justify-content: flex-end; gap: 8px;
+      padding: 12px 18px; border-top: 1px solid var(--border); background: rgba(255, 255, 255, 0.02);
+    }
+    .close-x {
+      background: transparent; border: none; color: var(--muted); cursor: pointer;
+      font-size: 20px; line-height: 1; padding: 2px 6px;
+    }
+    .close-x:hover { color: #fff; }
+    .copy-box {
+      background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px;
+      padding: 10px 12px; word-break: break-all; font-size: 12.5px; color: #93c5fd;
+    }
+    video.preview-video { width: 100%; max-height: 65vh; background: #000; border-radius: 8px; }
+
+    /* Toast */
+    .toast-wrap {
+      position: fixed; top: 18px; right: 20px; z-index: 90;
+      display: flex; flex-direction: column; gap: 8px; pointer-events: none;
+    }
+    .toast {
+      pointer-events: auto; padding: 10px 14px; border-radius: 8px; font-size: 13px;
+      background: #222630; border: 1px solid var(--border); color: #fff;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+    }
+    .toast.ok { border-color: rgba(40, 199, 111, 0.5); color: #86efac; }
+    .toast.err { border-color: rgba(245, 74, 69, 0.5); color: #fca5a5; }
+  </style>
+</head>
+<body>
+  <div id="toastWrap" class="toast-wrap"></div>
+
+  <!-- Login View -->
+  <div id="loginView" class="login-wrap">
+    <form id="loginForm" class="login-card">
+      <h1 class="login-title">视频会议运维管理后台</h1>
+      <p class="login-sub">仅限内网管理员使用，请凭管理员账号登录</p>
+      <div id="loginErr" class="err-msg hidden"></div>
+      <div class="field">
+        <label for="loginUser">管理员账号</label>
+        <input id="loginUser" class="input" type="text" autocomplete="username" required placeholder="请输入用户名" />
+      </div>
+      <div class="field">
+        <label for="loginPass">管理员密码</label>
+        <input id="loginPass" class="input" type="password" autocomplete="current-password" required placeholder="请输入密码" />
+      </div>
+      <button id="loginBtn" type="submit" class="btn btn-primary btn-block">登录后台</button>
+    </form>
+  </div>
+
+  <!-- App View -->
+  <div id="appView" class="hidden">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <span>视频会议运维管理后台</span>
+        <span class="badge-intranet">内网管理</span>
+      </div>
+      <div class="top-actions">
+        <label class="toggle-auto">
+          <input id="autoRefreshChk" type="checkbox" checked />
+          <span>15秒自动刷新</span>
+        </label>
+        <button id="refreshBtn" class="btn btn-sm" type="button">刷新</button>
+        <button id="quickCreateBtn" class="btn btn-primary btn-sm" type="button">+ 快速建测试会</button>
+        <span id="adminUserTag" class="muted"></span>
+        <button id="logoutBtn" class="btn btn-sm" type="button">退出</button>
+      </div>
+    </header>
+
+    <main class="container">
+      <section class="stats">
+        <div class="stat-card">
+          <div class="stat-label">进行中会议</div>
+          <div id="statActiveRooms" class="stat-val green">-</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">当前在线总人数</div>
+          <div id="statTotalUsers" class="stat-val blue">-</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">正在录制中</div>
+          <div id="statRecording" class="stat-val red">-</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">云录制视频总数</div>
+          <div id="statRecordingsTotal" class="stat-val">-</div>
+        </div>
+      </section>
+
+      <nav class="tabs">
+        <button class="tab-btn active" data-tab="active" type="button">进行中会议</button>
+        <button class="tab-btn" data-tab="recordings" type="button">录制视频管理</button>
+        <button class="tab-btn" data-tab="past" type="button">历史会议记录</button>
+      </nav>
+
+      <!-- Tab 1: Active Rooms -->
+      <section id="tab-active" class="panel">
+        <div class="toolbar">
+          <div class="toolbar-left">
+            <input id="activeSearch" class="input search-input" type="text" placeholder="搜索会议号 / 主题 / 发起人 / 机构号" />
+          </div>
+          <div class="toolbar-right">
+            <span id="activeUpdatedAt" class="muted"></span>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>会议号 / OA 编号</th>
+                <th>会议主题与状态</th>
+                <th>发起人 / 机构号</th>
+                <th>开始时间 / 时长</th>
+                <th>在线人数</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="activeBody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Tab 2: Recordings -->
+      <section id="tab-recordings" class="panel hidden">
+        <div class="toolbar">
+          <div class="toolbar-left">
+            <input id="recRoomFilter" class="input search-input" type="text" placeholder="按会议号精确筛选" />
+            <select id="recAgeFilter" class="select filter-select">
+              <option value="0">全部时间</option>
+              <option value="30">仅看 30 天前</option>
+              <option value="60">仅看 60 天前</option>
+              <option value="90">仅看 90 天前</option>
+            </select>
+            <button id="recSearchBtn" class="btn btn-sm btn-primary" type="button">查询</button>
+            <button id="recResetBtn" class="btn btn-sm" type="button">重置</button>
+          </div>
+          <div class="toolbar-right">
+            <span id="recPageSizeInfo" class="muted"></span>
+            <button id="batchDeleteRecBtn" class="btn btn-sm btn-danger" type="button" disabled>批量删除 (0)</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th style="width:36px"><input id="recSelectAll" type="checkbox" /></th>
+                <th>录制 ID</th>
+                <th>所属会议号</th>
+                <th>录制时间</th>
+                <th>文件大小</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="recordingsBody"></tbody>
+          </table>
+        </div>
+        <div class="pager">
+          <span id="recPagerInfo">共 0 条</span>
+          <div class="actions">
+            <button id="recPrevBtn" class="btn btn-sm" type="button">上一页</button>
+            <button id="recNextBtn" class="btn btn-sm" type="button">下一页</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab 3: Past Rooms -->
+      <section id="tab-past" class="panel hidden">
+        <div class="toolbar">
+          <div class="toolbar-left">
+            <input id="pastRoomFilter" class="input search-input" type="text" placeholder="按会议号精确筛选" />
+            <button id="pastSearchBtn" class="btn btn-sm btn-primary" type="button">查询</button>
+            <button id="pastResetBtn" class="btn btn-sm" type="button">重置</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>会议号</th>
+                <th>会议主题</th>
+                <th>开始时间</th>
+                <th>结束时间</th>
+                <th>参会人数</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="pastBody"></tbody>
+          </table>
+        </div>
+        <div class="pager">
+          <span id="pastPagerInfo">共 0 条</span>
+          <div class="actions">
+            <button id="pastPrevBtn" class="btn btn-sm" type="button">上一页</button>
+            <button id="pastNextBtn" class="btn btn-sm" type="button">下一页</button>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Generic Modal -->
+  <div id="modalMask" class="modal-mask hidden">
+    <div id="modalBox" class="modal">
+      <div class="modal-hd">
+        <span id="modalTitle"></span>
+        <button id="modalClose" class="close-x" type="button">&times;</button>
+      </div>
+      <div id="modalBody" class="modal-bd"></div>
+      <div id="modalFoot" class="modal-ft"></div>
+    </div>
+  </div>
+
+  <script>
+    (() => {
+      const state = {
+        tab: 'active',
+        activeRooms: [],
+        expandedRooms: new Set(),
+        recFrom: 0,
+        recLimit: 20,
+        recTotal: 0,
+        recList: [],
+        selectedRecs: new Set(),
+        pastFrom: 0,
+        pastLimit: 20,
+        pastTotal: 0,
+        timer: null,
+      };
+
+      const $ = (id) => document.getElementById(id);
+
+      function esc(str) {
+        return String(str ?? '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
+      }
+
+      function toast(msg, type = 'ok') {
+        const el = document.createElement('div');
+        el.className = 'toast ' + type;
+        el.textContent = msg;
+        $('toastWrap').appendChild(el);
+        setTimeout(() => el.remove(), 3200);
+      }
+
+      function fmtTime(v) {
+        if (!v) return '-';
+        let d;
+        if (typeof v === 'number' || /^\d+$/.test(String(v))) {
+          const n = Number(v);
+          d = new Date(n > 1e12 ? n : n * 1000);
+        } else {
+          d = new Date(v);
+        }
+        if (isNaN(d.getTime())) return String(v);
+        const pad = (x) => String(x).padStart(2, '0');
+        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+      }
+
+      function fmtDuration(startUnix) {
+        if (!startUnix) return '-';
+        const sec = Math.max(0, Math.floor(Date.now() / 1000) - Number(startUnix));
+        const h = Math.floor(sec / 3600);
+        const m = Math.floor((sec % 3600) / 60);
+        const s = sec % 60;
+        if (h > 0) return `${h}小时${m}分`;
+        if (m > 0) return `${m}分${s}秒`;
+        return `${s}秒`;
+      }
+
+      function fmtSizeMB(mb) {
+        const n = Number(mb || 0);
+        if (n >= 1024) return (n / 1024).toFixed(2) + ' GB';
+        return n.toFixed(2) + ' MB';
+      }
+
+      async function api(path, opts = {}) {
+        const res = await fetch('/ext/admin/api' + path, {
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
+          ...opts,
+        });
+        const text = await res.text();
+        let data;
+        try {
+          data = text ? JSON.parse(text) : {};
+        } catch {
+          data = { status: false, msg: `服务异常 (HTTP ${res.status})` };
+        }
+        if (res.status === 401 && path !== '/login') {
+          showLogin();
+          throw new Error('会话已过期，请重新登录');
+        }
+        if (!res.ok || data.status === false) {
+          throw new Error(data.msg || `请求失败 (HTTP ${res.status})`);
+        }
+        return data;
+      }
+
+      function openModal({ title, bodyHTML, footHTML, large = false }) {
+        $('modalTitle').textContent = title;
+        $('modalBody').innerHTML = bodyHTML;
+        $('modalFoot').innerHTML = footHTML || '';
+        $('modalBox').classList.toggle('modal-lg', large);
+        $('modalMask').classList.remove('hidden');
+      }
+
+      function closeModal() {
+        const vid = $('modalBody').querySelector('video');
+        if (vid) {
+          vid.pause();
+          vid.removeAttribute('src');
+          vid.load();
+        }
+        $('modalMask').classList.add('hidden');
+        $('modalBody').innerHTML = '';
+        $('modalFoot').innerHTML = '';
+      }
+
+      $('modalClose').addEventListener('click', closeModal);
+      $('modalMask').addEventListener('click', (e) => {
+        if (e.target === $('modalMask')) closeModal();
+      });
+
+      function copyText(text) {
+        if (navigator.clipboard && window.isSecureContext) {
+          navigator.clipboard.writeText(text).then(() => toast('已复制到剪贴板')).catch(() => fallbackCopy(text));
+        } else {
+          fallbackCopy(text);
+        }
+      }
+      function fallbackCopy(text) {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        try { document.execCommand('copy'); toast('已复制到剪贴板'); } catch { toast('复制失败，请手动复制', 'err'); }
+        ta.remove();
+      }
+
+      function showLogin() {
+        stopAutoRefresh();
+        $('appView').classList.add('hidden');
+        $('loginView').classList.remove('hidden');
+        $('loginPass').value = '';
+      }
+
+      function showApp(username) {
+        $('adminUserTag').textContent = `当前账号：${username}`;
+        $('loginView').classList.add('hidden');
+        $('appView').classList.remove('hidden');
+        refreshAll();
+        startAutoRefresh();
+      }
+
+      function startAutoRefresh() {
+        stopAutoRefresh();
+        if ($('autoRefreshChk').checked) {
+          state.timer = setInterval(() => {
+            if (!$('appView').classList.contains('hidden') && state.tab === 'active') {
+              loadActiveRooms(true);
+            }
+          }, 15000);
+        }
+      }
+
+      function stopAutoRefresh() {
+        if (state.timer) { clearInterval(state.timer); state.timer = null; }
+      }
+
+      $('autoRefreshChk').addEventListener('change', startAutoRefresh);
+
+      // Login
+      $('loginForm').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        $('loginErr').classList.add('hidden');
+        $('loginBtn').disabled = true;
+        try {
+          const res = await api('/login', {
+            method: 'POST',
+            body: JSON.stringify({
+              username: $('loginUser').value.trim(),
+              password: $('loginPass').value,
+            }),
+          });
+          showApp(res.data.username);
+        } catch (err) {
+          $('loginErr').textContent = err.message;
+          $('loginErr').classList.remove('hidden');
+        } finally {
+          $('loginBtn').disabled = false;
+        }
+      });
+
+      $('logoutBtn').addEventListener('click', async () => {
+        try { await api('/logout', { method: 'POST' }); } catch {}
+        showLogin();
+      });
+
+      // Tabs
+      document.querySelectorAll('.tab-btn').forEach((btn) => {
+        btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+      });
+
+      function switchTab(tab) {
+        state.tab = tab;
+        document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
+        ['active', 'recordings', 'past'].forEach((t) => $('tab-' + t).classList.toggle('hidden', t !== tab));
+        if (tab === 'active') loadActiveRooms();
+        if (tab === 'recordings') loadRecordings();
+        if (tab === 'past') loadPastRooms();
+      }
+
+      function refreshAll() {
+        loadActiveRooms();
+        loadRecordingsSummary();
+        if (state.tab === 'recordings') loadRecordings();
+        if (state.tab === 'past') loadPastRooms();
+      }
+
+      $('refreshBtn').addEventListener('click', refreshAll);
+
+      // ===== Active Rooms =====
+      async function loadActiveRooms(silent = false) {
+        try {
+          const res = await api('/rooms/active');
+          const d = res.data;
+          state.activeRooms = d.rooms || [];
+          $('statActiveRooms').textContent = d.active_room_count ?? 0;
+          $('statTotalUsers').textContent = d.total_participants ?? 0;
+          $('statRecording').textContent = d.recording_count ?? 0;
+          $('activeUpdatedAt').textContent = '更新于 ' + fmtTime(Date.now());
+          renderActiveRooms();
+        } catch (err) {
+          if (!silent) toast(err.message, 'err');
+        }
+      }
+
+      function renderActiveRooms() {
+        const kw = $('activeSearch').value.trim().toLowerCase();
+        const list = state.activeRooms.filter((r) => {
+          if (!kw) return true;
+          return (
+            (r.room_id || '').toLowerCase().includes(kw) ||
+            (r.room_title || '').toLowerCase().includes(kw) ||
+            (r.created_by || '').toLowerCase().includes(kw) ||
+            (r.jgbh || '').toLowerCase().includes(kw) ||
+            (r.oa_meeting_id || '').toLowerCase().includes(kw)
+          );
+        });
+
+        const tbody = $('activeBody');
+        if (list.length === 0) {
+          tbody.innerHTML = '<tr><td colspan="6" class="empty">当前没有进行中的会议</td></tr>';
+          return;
+        }
+
+        tbody.innerHTML = list.map((r) => {
+          const expanded = state.expandedRooms.has(r.room_id);
+          const participants = r.participants || [];
+          const recBadge = r.is_recording
+            ? '<span class="pill pill-rec"><span class="pill-dot"></span>录制中</span>'
+            : '';
+          const breakoutBadge = r.is_breakout_room ? '<span class="pill pill-guest">分组讨论室</span>' : '';
+          const metaSub = [
+            r.created_by ? `发起人: ${esc(r.created_by)}` : '',
+            r.jgbh ? `机构: ${esc(r.jgbh)}` : '',
+          ].filter(Boolean).join(' / ') || '-';
+
+          let row = `
+            <tr>
+              <td>
+                <div class="mono">${esc(r.room_id)}</div>
+                ${r.oa_meeting_id && r.oa_meeting_id !== r.room_id ? `<div class="muted">OA: ${esc(r.oa_meeting_id)}</div>` : ''}
+              </td>
+              <td>
+                <div style="font-weight:500">${esc(r.room_title || '未命名会议')}</div>
+                <div style="margin-top:4px;display:flex;gap:6px">${recBadge}${breakoutBadge}</div>
+              </td>
+              <td><div class="muted" style="color:#d1d5db">${metaSub}</div></td>
+              <td>
+                <div>${fmtTime(r.creation_time)}</div>
+                <div class="muted">已持续 ${fmtDuration(r.creation_time)}</div>
+              </td>
+              <td>
+                <button class="btn btn-sm" data-act="toggle-users" data-room="${esc(r.room_id)}">
+                  ${r.joined_participants} 人 ${expanded ? '▲' : '▼'}
+                </button>
+              </td>
+              <td>
+                <div class="actions">
+                  <button class="btn btn-sm" data-act="join-link" data-room="${esc(r.room_id)}" data-title="${esc(r.room_title || r.room_id)}">入会链接</button>
+                  <button class="btn btn-sm" data-act="broadcast" data-room="${esc(r.room_id)}" data-title="${esc(r.room_title || r.room_id)}">广播</button>
+                  <button class="btn btn-sm btn-danger" data-act="end-room" data-room="${esc(r.room_id)}" data-title="${esc(r.room_title || r.room_id)}">结束会议</button>
+                </div>
+              </td>
+            </tr>
+          `;
+          if (expanded) {
+            const pHTML = participants.length === 0
+              ? '<span class="muted">当前房间内暂无在线成员（可能刚建房尚未进入或正在等待自动销毁）</span>'
+              : participants.map((p) => `
+                  <span class="pill ${p.IsAdmin ? 'pill-host' : 'pill-guest'}">
+                    ${esc(p.Name || p.Identity)} (${esc(p.Identity)})${p.IsAdmin ? ' · 主持人' : ''}
+                  </span>
+                `).join('');
+            row += `<tr><td colspan="6" style="padding-top:4px"><div class="participants-box">${pHTML}</div></td></tr>`;
+          }
+          return row;
+        }).join('');
+      }
+
+      $('activeSearch').addEventListener('input', renderActiveRooms);
+
+      $('activeBody').addEventListener('click', (e) => {
+        const btn = e.target.closest('button[data-act]');
+        if (!btn) return;
+        const act = btn.dataset.act;
+        const roomId = btn.dataset.room;
+        const title = btn.dataset.title || roomId;
+
+        if (act === 'toggle-users') {
+          if (state.expandedRooms.has(roomId)) state.expandedRooms.delete(roomId);
+          else state.expandedRooms.add(roomId);
+          renderActiveRooms();
+        } else if (act === 'end-room') {
+          confirmEndRoom(roomId, title);
+        } else if (act === 'join-link') {
+          openJoinLinkModal(roomId, title);
+        } else if (act === 'broadcast') {
+          openBroadcastModal(roomId, title);
+        }
+      });
+
+      function confirmEndRoom(roomId, title) {
+        openModal({
+          title: '确认强制结束会议',
+          bodyHTML: `<p style="margin:0 0 10px">确定要强制结束会议 <strong>${esc(title)}</strong>（会议号：<span class="mono">${esc(roomId)}</span>）吗？</p>
+            <p class="muted" style="margin:0">结束后所有在线参会人将立即断开，正在进行的云录制将自动停止并保存。</p>`,
+          footHTML: `<button class="btn" id="mCancel" type="button">取消</button>
+            <button class="btn btn-danger-solid" id="mOk" type="button">确认结束</button>`,
+        });
+        $('mCancel').onclick = closeModal;
+        $('mOk').onclick = async () => {
+          $('mOk').disabled = true;
+          try {
+            await api('/rooms/end', { method: 'POST', body: JSON.stringify({ room_id: roomId }) });
+            toast(`已结束会议 ${roomId}`);
+            closeModal();
+            loadActiveRooms();
+          } catch (err) {
+            toast(err.message, 'err');
+            $('mOk').disabled = false;
+          }
+        };
+      }
+
+      function openJoinLinkModal(roomId, title) {
+        openModal({
+          title: `生成入会链接 - ${title}`,
+          bodyHTML: `
+            <div class="field">
+              <label>入会显示姓名</label>
+              <input id="jlName" class="input" value="运维管理员" />
+            </div>
+            <div class="field">
+              <label>角色</label>
+              <select id="jlRole" class="select">
+                <option value="true">主持人（管理员权限）</option>
+                <option value="false">普通参会人</option>
+              </select>
+            </div>
+            <div id="jlResult" class="hidden">
+              <div class="field">
+                <label>公网入会链接（可复制发给主持人/参会人，10分钟有效）</label>
+                <div id="jlUrlBox" class="copy-box"></div>
+              </div>
+              <div class="actions">
+                <button id="jlCopyBtn" class="btn btn-sm btn-primary" type="button">复制公网链接</button>
+                <a id="jlOpenLink" class="btn btn-sm" target="_blank" rel="noopener">新窗口直接进入</a>
+              </div>
+            </div>
+          `,
+          footHTML: `<button class="btn" id="mCancel" type="button">关闭</button>
+            <button class="btn btn-primary" id="jlGenBtn" type="button">生成链接</button>`,
+        });
+        $('mCancel').onclick = closeModal;
+        $('jlGenBtn').onclick = async () => {
+          $('jlGenBtn').disabled = true;
+          try {
+            const res = await api('/rooms/join-link', {
+              method: 'POST',
+              body: JSON.stringify({
+                room_id: roomId,
+                name: $('jlName').value.trim(),
+                is_admin: $('jlRole').value === 'true',
+              }),
+            });
+            const d = res.data;
+            $('jlUrlBox').textContent = d.public_join_url;
+            $('jlOpenLink').href = d.relative_url;
+            $('jlCopyBtn').onclick = () => copyText(d.public_join_url);
+            $('jlResult').classList.remove('hidden');
+            toast('入会链接已生成');
+          } catch (err) {
+            toast(err.message, 'err');
+          } finally {
+            $('jlGenBtn').disabled = false;
+          }
+        };
+      }
+
+      function openBroadcastModal(roomId, title) {
+        openModal({
+          title: `向会场发送广播通知 - ${title}`,
+          bodyHTML: `
+            <div class="field">
+              <label>通知内容</label>
+              <textarea id="bcMsg" class="textarea" placeholder="例如：系统将在 5 分钟后重启维护，请及时结束会议。"></textarea>
+            </div>
+            <div class="field">
+              <label>提醒级别</label>
+              <select id="bcLevel" class="select">
+                <option value="info">普通提示（Info）</option>
+                <option value="warning">重要警告（Warning）</option>
+              </select>
+            </div>
+          `,
+          footHTML: `<button class="btn" id="mCancel" type="button">取消</button>
+            <button class="btn btn-primary" id="bcSendBtn" type="button">立即发送</button>`,
+        });
+        $('mCancel').onclick = closeModal;
+        $('bcSendBtn').onclick = async () => {
+          const message = $('bcMsg').value.trim();
+          if (!message) { toast('请输入通知内容', 'err'); return; }
+          $('bcSendBtn').disabled = true;
+          try {
+            await api('/rooms/broadcast', {
+              method: 'POST',
+              body: JSON.stringify({ room_id: roomId, message, level: $('bcLevel').value, with_sound: true }),
+            });
+            toast('广播通知已发送');
+            closeModal();
+          } catch (err) {
+            toast(err.message, 'err');
+            $('bcSendBtn').disabled = false;
+          }
+        };
+      }
+
+      // Quick Create Test Room
+      $('quickCreateBtn').addEventListener('click', () => {
+        openModal({
+          title: '快速创建运维测试会议',
+          bodyHTML: `
+            <div class="field">
+              <label>会议主题</label>
+              <input id="qcTitle" class="input" value="运维测试会议" />
+            </div>
+            <div class="field">
+              <label>自定义会议号（留空自动生成）</label>
+              <input id="qcRoomId" class="input" placeholder="例如 ops-test-01" />
+            </div>
+            <div class="field">
+              <label>主持人姓名</label>
+              <input id="qcHostName" class="input" value="运维管理员" />
+            </div>
+            <div id="qcResult" class="hidden">
+              <div class="field">
+                <label>公网入会链接</label>
+                <div id="qcUrlBox" class="copy-box"></div>
+              </div>
+              <div class="actions">
+                <button id="qcCopyBtn" class="btn btn-sm btn-primary" type="button">复制公网链接</button>
+                <a id="qcOpenLink" class="btn btn-sm" target="_blank" rel="noopener">新窗口直接入会</a>
+              </div>
+            </div>
+          `,
+          footHTML: `<button class="btn" id="mCancel" type="button">关闭</button>
+            <button class="btn btn-primary" id="qcCreateBtn" type="button">创建会议</button>`,
+        });
+        $('mCancel').onclick = closeModal;
+        $('qcCreateBtn').onclick = async () => {
+          $('qcCreateBtn').disabled = true;
+          try {
+            const res = await api('/rooms/quick-create', {
+              method: 'POST',
+              body: JSON.stringify({
+                room_id: $('qcRoomId').value.trim(),
+                room_title: $('qcTitle').value.trim(),
+                host_name: $('qcHostName').value.trim(),
+              }),
+            });
+            const d = res.data;
+            $('qcUrlBox').textContent = d.public_join_url;
+            $('qcOpenLink').href = d.relative_url;
+            $('qcCopyBtn').onclick = () => copyText(d.public_join_url);
+            $('qcResult').classList.remove('hidden');
+            toast(`已创建会议 ${d.room_id}`);
+            loadActiveRooms();
+          } catch (err) {
+            toast(err.message, 'err');
+          } finally {
+            $('qcCreateBtn').disabled = false;
+          }
+        };
+      });
+
+      // ===== Recordings =====
+      async function loadRecordingsSummary() {
+        try {
+          const res = await api('/recordings?from=0&limit=1');
+          $('statRecordingsTotal').textContent = res.data.total ?? 0;
+        } catch {}
+      }
+
+      async function loadRecordings() {
+        const roomId = $('recRoomFilter').value.trim();
+        const qs = new URLSearchParams({
+          from: String(state.recFrom),
+          limit: String(state.recLimit),
+        });
+        if (roomId) qs.set('room_id', roomId);
+        try {
+          const res = await api('/recordings?' + qs.toString());
+          const d = res.data;
+          state.recTotal = d.total || 0;
+          state.recList = d.recordings || [];
+          state.selectedRecs.clear();
+          $('recSelectAll').checked = false;
+          if (!roomId) $('statRecordingsTotal').textContent = state.recTotal;
+          $('recPageSizeInfo').textContent = `本页合计大小：${fmtSizeMB(d.page_size_mb)}`;
+          renderRecordings();
+        } catch (err) {
+          toast(err.message, 'err');
+        }
+      }
+
+      function renderRecordings() {
+        const minAgeDays = Number($('recAgeFilter').value || 0);
+        const cutoffSec = minAgeDays > 0 ? Math.floor(Date.now() / 1000) - minAgeDays * 86400 : 0;
+        const rows = state.recList.filter((r) => {
+          if (cutoffSec > 0) return Number(r.creation_time || 0) <= cutoffSec;
+          return true;
+        });
+
+        const tbody = $('recordingsBody');
+        if (rows.length === 0) {
+          tbody.innerHTML = '<tr><td colspan="6" class="empty">暂无符合条件的录制视频</td></tr>';
+        } else {
+          tbody.innerHTML = rows.map((r) => {
+            const checked = state.selectedRecs.has(r.record_id) ? 'checked' : '';
+            return `
+              <tr>
+                <td><input type="checkbox" class="rec-chk" data-id="${esc(r.record_id)}" ${checked} /></td>
+                <td class="mono">${esc(r.record_id)}</td>
+                <td class="mono">${esc(r.room_id)}</td>
+                <td>${fmtTime(r.creation_time)}</td>
+                <td>${fmtSizeMB(r.file_size)}</td>
+                <td>
+                  <div class="actions">
+                    <button class="btn btn-sm" data-act="preview-rec" data-id="${esc(r.record_id)}" data-room="${esc(r.room_id)}">在线预览</button>
+                    <button class="btn btn-sm" data-act="download-rec" data-id="${esc(r.record_id)}">下载</button>
+                    <button class="btn btn-sm btn-danger" data-act="delete-rec" data-id="${esc(r.record_id)}">删除</button>
+                  </div>
+                </td>
+              </tr>
+            `;
+          }).join('');
+        }
+
+        const page = Math.floor(state.recFrom / state.recLimit) + 1;
+        const totalPages = Math.max(1, Math.ceil(state.recTotal / state.recLimit));
+        $('recPagerInfo').textContent = `共 ${state.recTotal} 条，第 ${page} / ${totalPages} 页`;
+        $('recPrevBtn').disabled = state.recFrom <= 0;
+        $('recNextBtn').disabled = state.recFrom + state.recLimit >= state.recTotal;
+        updateBatchBtn();
+      }
+
+      function updateBatchBtn() {
+        const cnt = state.selectedRecs.size;
+        $('batchDeleteRecBtn').disabled = cnt === 0;
+        $('batchDeleteRecBtn').textContent = `批量删除 (${cnt})`;
+      }
+
+      $('recSelectAll').addEventListener('change', (e) => {
+        state.selectedRecs.clear();
+        if (e.target.checked) {
+          document.querySelectorAll('.rec-chk').forEach((chk) => {
+            chk.checked = true;
+            state.selectedRecs.add(chk.dataset.id);
+          });
+        } else {
+          document.querySelectorAll('.rec-chk').forEach((chk) => { chk.checked = false; });
+        }
+        updateBatchBtn();
+      });
+
+      $('recordingsBody').addEventListener('change', (e) => {
+        if (!e.target.classList.contains('rec-chk')) return;
+        const id = e.target.dataset.id;
+        if (e.target.checked) state.selectedRecs.add(id);
+        else state.selectedRecs.delete(id);
+        updateBatchBtn();
+      });
+
+      $('recordingsBody').addEventListener('click', async (e) => {
+        const btn = e.target.closest('button[data-act]');
+        if (!btn) return;
+        const act = btn.dataset.act;
+        const id = btn.dataset.id;
+
+        if (act === 'preview-rec') {
+          btn.disabled = true;
+          try {
+            const res = await api('/recordings/download-url', { method: 'POST', body: JSON.stringify({ record_id: id }) });
+            const url = res.data.download_url;
+            openModal({
+              title: `录制预览 - ${btn.dataset.room || id}`,
+              large: true,
+              bodyHTML: `<video class="preview-video" controls autoplay preload="metadata" src="${esc(url)}"></video>`,
+              footHTML: `<a class="btn btn-primary" href="${esc(url)}" download>下载视频</a>
+                <button class="btn" id="mCancel" type="button">关闭</button>`,
+            });
+            $('mCancel').onclick = closeModal;
+          } catch (err) {
+            toast(err.message, 'err');
+          } finally {
+            btn.disabled = false;
+          }
+        } else if (act === 'download-rec') {
+          btn.disabled = true;
+          try {
+            const res = await api('/recordings/download-url', { method: 'POST', body: JSON.stringify({ record_id: id }) });
+            window.open(res.data.download_url, '_blank');
+          } catch (err) {
+            toast(err.message, 'err');
+          } finally {
+            btn.disabled = false;
+          }
+        } else if (act === 'delete-rec') {
+          confirmDeleteRecordings([id]);
+        }
+      });
+
+      $('batchDeleteRecBtn').addEventListener('click', () => {
+        confirmDeleteRecordings(Array.from(state.selectedRecs));
+      });
+
+      function confirmDeleteRecordings(ids) {
+        if (!ids.length) return;
+        openModal({
+          title: '确认删除录制视频',
+          bodyHTML: `<p style="margin:0 0 10px">确定要删除选中的 <strong>${ids.length}</strong> 条录制视频吗？</p>
+            <p class="muted" style="margin:0">提示：删除后记录将从列表移除；如服务端已开启回收站备份（del_backup），物理文件会按保留策略暂存以防误删。</p>`,
+          footHTML: `<button class="btn" id="mCancel" type="button">取消</button>
+            <button class="btn btn-danger-solid" id="mOk" type="button">确认删除</button>`,
+        });
+        $('mCancel').onclick = closeModal;
+        $('mOk').onclick = async () => {
+          $('mOk').disabled = true;
+          try {
+            const res = await api('/recordings/delete', {
+              method: 'POST',
+              body: JSON.stringify({ record_ids: ids }),
+            });
+            toast(res.msg || '删除成功');
+            closeModal();
+            loadRecordings();
+          } catch (err) {
+            toast(err.message, 'err');
+            $('mOk').disabled = false;
+          }
+        };
+      }
+
+      $('recSearchBtn').addEventListener('click', () => { state.recFrom = 0; loadRecordings(); });
+      $('recAgeFilter').addEventListener('change', renderRecordings);
+      $('recResetBtn').addEventListener('click', () => {
+        $('recRoomFilter').value = '';
+        $('recAgeFilter').value = '0';
+        state.recFrom = 0;
+        loadRecordings();
+      });
+      $('recPrevBtn').addEventListener('click', () => {
+        state.recFrom = Math.max(0, state.recFrom - state.recLimit);
+        loadRecordings();
+      });
+      $('recNextBtn').addEventListener('click', () => {
+        if (state.recFrom + state.recLimit < state.recTotal) {
+          state.recFrom += state.recLimit;
+          loadRecordings();
+        }
+      });
+
+      // ===== Past Rooms =====
+      async function loadPastRooms() {
+        const roomId = $('pastRoomFilter').value.trim();
+        const qs = new URLSearchParams({
+          from: String(state.pastFrom),
+          limit: String(state.pastLimit),
+        });
+        if (roomId) qs.set('room_id', roomId);
+        try {
+          const res = await api('/rooms/past?' + qs.toString());
+          const d = res.data;
+          state.pastTotal = d.total || 0;
+          renderPastRooms(d.rooms || []);
+        } catch (err) {
+          toast(err.message, 'err');
+        }
+      }
+
+      function renderPastRooms(rooms) {
+        const tbody = $('pastBody');
+        if (rooms.length === 0) {
+          tbody.innerHTML = '<tr><td colspan="6" class="empty">暂无历史会议记录</td></tr>';
+        } else {
+          tbody.innerHTML = rooms.map((r) => `
+            <tr>
+              <td class="mono">${esc(r.room_id)}</td>
+              <td style="font-weight:500">${esc(r.room_title || '-')}</td>
+              <td>${fmtTime(r.created)}</td>
+              <td>${fmtTime(r.ended)}</td>
+              <td>${r.joined_participants ?? 0} 人</td>
+              <td>
+                <button class="btn btn-sm" data-act="view-room-recs" data-room="${esc(r.room_id)}">查看录像</button>
+              </td>
+            </tr>
+          `).join('');
+        }
+        const page = Math.floor(state.pastFrom / state.pastLimit) + 1;
+        const totalPages = Math.max(1, Math.ceil(state.pastTotal / state.pastLimit));
+        $('pastPagerInfo').textContent = `共 ${state.pastTotal} 条，第 ${page} / ${totalPages} 页`;
+        $('pastPrevBtn').disabled = state.pastFrom <= 0;
+        $('pastNextBtn').disabled = state.pastFrom + state.pastLimit >= state.pastTotal;
+      }
+
+      $('pastBody').addEventListener('click', (e) => {
+        const btn = e.target.closest('button[data-act="view-room-recs"]');
+        if (!btn) return;
+        $('recRoomFilter').value = btn.dataset.room;
+        $('recAgeFilter').value = '0';
+        state.recFrom = 0;
+        switchTab('recordings');
+      });
+
+      $('pastSearchBtn').addEventListener('click', () => { state.pastFrom = 0; loadPastRooms(); });
+      $('pastResetBtn').addEventListener('click', () => {
+        $('pastRoomFilter').value = '';
+        state.pastFrom = 0;
+        loadPastRooms();
+      });
+      $('pastPrevBtn').addEventListener('click', () => {
+        state.pastFrom = Math.max(0, state.pastFrom - state.pastLimit);
+        loadPastRooms();
+      });
+      $('pastNextBtn').addEventListener('click', () => {
+        if (state.pastFrom + state.pastLimit < state.pastTotal) {
+          state.pastFrom += state.pastLimit;
+          loadPastRooms();
+        }
+      });
+
+      // Boot
+      (async () => {
+        try {
+          const res = await api('/me');
+          showApp(res.data.username);
+        } catch {
+          showLogin();
+        }
+      })();
+    })();
+  </script>
+</body>
+</html>

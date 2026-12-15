@@ -13,9 +13,17 @@ import (
 type Config struct {
 	Server    ServerConfig    `yaml:"server"`
 	Meeting   MeetingConfig   `yaml:"meeting"`
+	Admin     AdminConfig     `yaml:"admin"`
 	PlugNmeet PlugNmeetConfig `yaml:"plugnmeet"`
 	Redis     RedisConfig     `yaml:"redis"`
 	OA        OAConfig        `yaml:"oa"`
+}
+
+type AdminConfig struct {
+	Enabled    bool          `yaml:"enabled"`
+	Username   string        `yaml:"username"`
+	Password   string        `yaml:"password"`
+	SessionTTL time.Duration `yaml:"session_ttl"`
 }
 
 type MeetingConfig struct {
@@ -108,6 +116,10 @@ func (c *Config) applyDefaults() {
 	if c.Server.Listen == "" {
 		c.Server.Listen = ":8090"
 	}
+	c.Admin.Username = strings.TrimSpace(c.Admin.Username)
+	if c.Admin.SessionTTL <= 0 {
+		c.Admin.SessionTTL = 8 * time.Hour
+	}
 	c.PlugNmeet.InternalURL = strings.TrimRight(c.PlugNmeet.InternalURL, "/")
 	c.PlugNmeet.PublicBaseURL = strings.TrimRight(c.PlugNmeet.PublicBaseURL, "/")
 	if c.PlugNmeet.Timeout <= 0 {
@@ -157,6 +169,11 @@ func (c *Config) validate() error {
 	}
 	if c.PlugNmeet.APIKey == "" || c.PlugNmeet.Secret == "" {
 		return errors.New("config: plugnmeet.api_key and plugnmeet.secret are required")
+	}
+	if c.Admin.Enabled {
+		if c.Admin.Username == "" || c.Admin.Password == "" {
+			return errors.New("config: admin.username and admin.password are required when admin.enabled is true")
+		}
 	}
 	if c.Redis.Addr == "" {
 		return errors.New("config: redis.addr is required")

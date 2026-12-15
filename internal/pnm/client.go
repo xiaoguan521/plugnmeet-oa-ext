@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"plugnmeet-oa-ext/internal/auth"
@@ -15,11 +17,41 @@ import (
 
 var ErrRoomNotActive = errors.New("room is not active")
 
+// FlexInt64 decodes both JSON numbers (123) and protojson int64 strings ("123").
+type FlexInt64 int64
+
+func (f *FlexInt64) UnmarshalJSON(b []byte) error {
+	s := strings.TrimSpace(string(b))
+	if s == "" || s == "null" {
+		*f = 0
+		return nil
+	}
+	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
+		s = s[1 : len(s)-1]
+	}
+	if s == "" {
+		*f = 0
+		return nil
+	}
+	v, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
+		return err
+	}
+	*f = FlexInt64(v)
+	return nil
+}
+
 type Client interface {
 	CreateRoom(ctx context.Context, req CreateRoomReq) (*RoomInfo, error)
 	GetJoinToken(ctx context.Context, req GetJoinTokenReq) (string, error)
 	GetActiveRoomInfo(ctx context.Context, roomID string) (*ActiveRoomInfo, error)
 	GetActiveRoomsInfo(ctx context.Context) ([]*ActiveRoomInfo, error)
+	EndRoom(ctx context.Context, roomID string) error
+	BroadcastToRoom(ctx context.Context, req BroadcastToRoomReq) error
+	FetchPastRooms(ctx context.Context, req FetchPastRoomsReq) (*FetchPastRoomsResult, error)
+	FetchRecordings(ctx context.Context, req FetchRecordingsReq) (*FetchRecordingsResult, error)
+	GetRecordingDownloadToken(ctx context.Context, recordID string) (string, error)
+	DeleteRecording(ctx context.Context, recordID string) error
 }
 
 type HTTPClient struct {
@@ -88,9 +120,117 @@ type DefaultLockSettings struct {
 }
 
 type RoomInfo struct {
-	RoomID    string `json:"room_id"`
-	SID       string `json:"sid"`
-	RoomTitle string `json:"room_title"`
+	RoomID             string    `json:"room_id"`
+	SID                string    `json:"sid"`
+	RoomTitle          string    `json:"room_title"`
+	JoinedParticipants FlexInt64 `json:"joined_participants,omitempty"`
+	IsRecording        int32     `json:"is_recording,omitempty"`
+	IsActiveRTMP       int32     `json:"is_active_rtmp,omitempty"`
+	IsBreakoutRoom     int32     `json:"is_breakout_room,omitempty"`
+	CreationTime       FlexInt64 `json:"creation_time,omitempty"`
+}
+
+type BroadcastToRoomReq struct {
+	RoomID          string                          `json:"room_id"`
+	OnlyToAdmins    bool                            `json:"only_to_admins,omitempty"`
+	ToUserID        string                          `json:"to_user_id,omitempty"`
+	ChatMsg         *BroadcastToRoomChatMessage     `json:"chat_msg,omitempty"`
+	NotificationMsg *BroadcastToRoomNotificationMsg `json:"notification_msg,omitempty"`
+}
+
+type BroadcastToRoomChatMessage struct {
+	Message string `json:"message"`
+}
+
+type BroadcastToRoomNotificationMsg struct {
+	Text      string `json:"text"`
+	Type      string `json:"type,omitempty"`
+	WithSound bool   `json:"with_sound,omitempty"`
+}
+
+type FetchPastRoomsReq struct {
+	RoomIDs []string `json:"room_ids,omitempty"`
+	From    uint32   `json:"from,omitempty"`
+	Limit   uint32   `json:"limit,omitempty"`
+	OrderBy string   `json:"order_by,omitempty"`
+}
+
+type PastRoomInfo struct {
+	RoomTitle          string    `json:"room_title"`
+	RoomID             string    `json:"room_id"`
+	RoomSID            string    `json:"room_sid"`
+	JoinedParticipants FlexInt64 `json:"joined_participants"`
+	WebhookURL         string    `json:"webhook_url,omitempty"`
+	Created            string    `json:"created"`
+	Ended              string    `json:"ended"`
+	AnalyticsFileID    string    `json:"analytics_file_id,omitempty"`
+}
+
+type FetchPastRoomsResult struct {
+	TotalRooms FlexInt64      `json:"total_rooms"`
+	From       uint32         `json:"from"`
+	Limit      uint32         `json:"limit"`
+	OrderBy    string         `json:"order_by"`
+	RoomsList  []PastRoomInfo `json:"rooms_list"`
+}
+
+type FetchRecordingsReq struct {
+	RoomIDs []string `json:"room_ids,omitempty"`
+	RoomSID string   `json:"room_sid,omitempty"`
+	From    uint32   `json:"from,omitempty"`
+	Limit   uint32   `json:"limit,omitempty"`
+	OrderBy string   `json:"order_by,omitempty"`
+}
+
+type RecordingMetadata struct {
+	Title       string `json:"title,omitempty"`
+	Description string `json:"description,omitempty"`
+}
+
+type RecordingInfo struct {
+	RecordID         string             `json:"record_id"`
+	RoomID           string             `json:"room_id"`
+	RoomSID          string             `json:"room_sid"`
+	FilePath         string             `json:"file_path"`
+	FileSize         float64            `json:"file_size"`
+	CreationTime     FlexInt64          `json:"creation_time"`
+	RoomCreationTime FlexInt64          `json:"room_creation_time"`
+	Metadata         *RecordingMetadata `json:"metadata,omitempty"`
+}
+
+type FetchRecordingsResult struct {
+	TotalRecordings FlexInt64       `json:"total_recordings"`
+	From            uint32          `json:"from"`
+	Limit           uint32          `json:"limit"`
+	OrderBy         string          `json:"order_by"`
+	RecordingsList  []RecordingInfo `json:"recordings_list"`
+}
+
+type commonAPIRes struct {
+	Status     bool   `json:"status"`
+	Msg        string `json:"msg"`
+	StatusCode string `json:"status_code"`
+}
+
+type fetchPastRoomsAPIRes struct {
+	Status     bool                  `json:"status"`
+	Msg        string                `json:"msg"`
+	StatusCode string                `json:"status_code"`
+	Result     *FetchPastRoomsResult `json:"result"`
+}
+
+type fetchRecordingsAPIRes struct {
+	Status     bool                   `json:"status"`
+	Msg        string                 `json:"msg"`
+	StatusCode string                 `json:"status_code"`
+	Result     *FetchRecordingsResult `json:"result"`
+}
+
+type getDownloadTokenAPIRes struct {
+	Status     bool   `json:"status"`
+	Msg        string `json:"msg"`
+	StatusCode string `json:"status_code"`
+	Token      string `json:"token"`
 }
 
 type createRoomAPIRes struct {
@@ -270,6 +410,106 @@ func (c *HTTPClient) GetActiveRoomsInfo(ctx context.Context) ([]*ActiveRoomInfo,
 		}
 	}
 	return out, nil
+}
+
+func (c *HTTPClient) EndRoom(ctx context.Context, roomID string) error {
+	var res commonAPIRes
+	if err := c.doAuthPost(ctx, "/auth/room/endRoom", map[string]string{"room_id": roomID}, &res); err != nil {
+		return err
+	}
+	if !res.Status {
+		return fmt.Errorf("plugnmeet endRoom failed (%s): %s", res.StatusCode, res.Msg)
+	}
+	return nil
+}
+
+func (c *HTTPClient) BroadcastToRoom(ctx context.Context, req BroadcastToRoomReq) error {
+	var res commonAPIRes
+	if err := c.doAuthPost(ctx, "/auth/room/broadcastToRoom", req, &res); err != nil {
+		return err
+	}
+	if !res.Status {
+		return fmt.Errorf("plugnmeet broadcastToRoom failed (%s): %s", res.StatusCode, res.Msg)
+	}
+	return nil
+}
+
+func (c *HTTPClient) FetchPastRooms(ctx context.Context, req FetchPastRoomsReq) (*FetchPastRoomsResult, error) {
+	if req.Limit == 0 {
+		req.Limit = 20
+	}
+	if req.OrderBy == "" {
+		req.OrderBy = "DESC"
+	}
+	var res fetchPastRoomsAPIRes
+	if err := c.doAuthPost(ctx, "/auth/room/fetchPastRooms", req, &res); err != nil {
+		return nil, err
+	}
+	if !res.Status || res.Result == nil {
+		if res.StatusCode == "NOT_FOUND" || res.StatusCode == "ROOM_NOT_FOUND" {
+			return &FetchPastRoomsResult{
+				From:      req.From,
+				Limit:     req.Limit,
+				OrderBy:   req.OrderBy,
+				RoomsList: []PastRoomInfo{},
+			}, nil
+		}
+		return nil, fmt.Errorf("plugnmeet fetchPastRooms failed (%s): %s", res.StatusCode, res.Msg)
+	}
+	if res.Result.RoomsList == nil {
+		res.Result.RoomsList = []PastRoomInfo{}
+	}
+	return res.Result, nil
+}
+
+func (c *HTTPClient) FetchRecordings(ctx context.Context, req FetchRecordingsReq) (*FetchRecordingsResult, error) {
+	if req.Limit == 0 {
+		req.Limit = 20
+	}
+	if req.OrderBy == "" {
+		req.OrderBy = "DESC"
+	}
+	var res fetchRecordingsAPIRes
+	if err := c.doAuthPost(ctx, "/auth/recording/fetch", req, &res); err != nil {
+		return nil, err
+	}
+	if !res.Status || res.Result == nil {
+		if res.StatusCode == "NOT_FOUND" {
+			return &FetchRecordingsResult{
+				From:           req.From,
+				Limit:          req.Limit,
+				OrderBy:        req.OrderBy,
+				RecordingsList: []RecordingInfo{},
+			}, nil
+		}
+		return nil, fmt.Errorf("plugnmeet fetchRecordings failed (%s): %s", res.StatusCode, res.Msg)
+	}
+	if res.Result.RecordingsList == nil {
+		res.Result.RecordingsList = []RecordingInfo{}
+	}
+	return res.Result, nil
+}
+
+func (c *HTTPClient) GetRecordingDownloadToken(ctx context.Context, recordID string) (string, error) {
+	var res getDownloadTokenAPIRes
+	if err := c.doAuthPost(ctx, "/auth/recording/getDownloadToken", map[string]string{"record_id": recordID}, &res); err != nil {
+		return "", err
+	}
+	if !res.Status || res.Token == "" {
+		return "", fmt.Errorf("plugnmeet getDownloadToken failed (%s): %s", res.StatusCode, res.Msg)
+	}
+	return res.Token, nil
+}
+
+func (c *HTTPClient) DeleteRecording(ctx context.Context, recordID string) error {
+	var res commonAPIRes
+	if err := c.doAuthPost(ctx, "/auth/recording/delete", map[string]string{"record_id": recordID}, &res); err != nil {
+		return err
+	}
+	if !res.Status {
+		return fmt.Errorf("plugnmeet deleteRecording failed (%s): %s", res.StatusCode, res.Msg)
+	}
+	return nil
 }
 
 func (c *HTTPClient) doAuthPost(ctx context.Context, path string, payload any, out any) error {
