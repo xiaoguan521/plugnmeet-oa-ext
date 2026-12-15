@@ -2,10 +2,12 @@ package monitor
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -151,5 +153,28 @@ func TestDownsampleAndHistorySummary(t *testing.T) {
 	}
 	if res.Summary.PeakCPU != 79.0 || res.Summary.PeakTxMbps != 13.0 {
 		t.Fatalf("unexpected history summary: %+v", res.Summary)
+	}
+}
+
+func TestProbeNATSHandshake(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_, _ = conn.Write([]byte("INFO {\"server_id\":\"NATS1\",\"version\":\"2.10.24\",\"jetstream\":true}\r\n"))
+	}()
+
+	p := &prober{natsAddr: ln.Addr().String()}
+	res := p.probeNATS(context.Background())
+	if !res.ok || !strings.Contains(res.detail, "v2.10.24") || !strings.Contains(res.detail, "JetStream") {
+		t.Fatalf("unexpected NATS probe result: %+v", res)
 	}
 }

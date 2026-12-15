@@ -1,6 +1,7 @@
 package monitor
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -24,7 +25,7 @@ type probeResult struct {
 
 type prober struct {
 	pnmInternalURL string
-	natsMonURL     string
+	natsAddr       string
 	mariadbAddr    string
 	nginxAddrs     []string
 	redisClient    *redis.Client
@@ -35,7 +36,7 @@ type prober struct {
 func newProber(pnmInternalURL string, redisClient *redis.Client, startedAt time.Time) *prober {
 	return &prober{
 		pnmInternalURL: strings.TrimRight(strings.TrimSpace(pnmInternalURL), "/"),
-		natsMonURL:     "http://nats:8222/varz",
+		natsAddr:       "nats:4222",
 		mariadbAddr:    "mariadb:3306",
 		nginxAddrs:     []string{"nginx:443", "nginx:80"},
 		redisClient:    redisClient,
@@ -78,8 +79,8 @@ func (p *prober) probeAll(ctx context.Context) map[string]probeResult {
 		}()
 	}
 
-	// 3. nats 8222/varz
-	if p.natsMonURL != "" {
+	// 3. nats native protocol handshake on 4222 (8222 is WebSocket in PlugNmeet)
+	if p.natsAddr != "" {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -213,29 +214,50 @@ func parseRedisInfo(raw string) map[string]string {
 
 func (p *prober) probeNATS(ctx context.Context) probeResult {
 	start := time.Now()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.natsMonURL, nil)
+	var d net.Dialer
+	conn, err := d.DialContext(ctx, "tcp", p.natsAddr)
 	if err != nil {
-		return probeResult{service: "nats", ok: false, detail: err.Error()}
+		return probeResult{service: "nats", ok: false, latencyMs: time.Since(start).Milliseconds(), detail: "4222 端口不可达"}
 	}
-	resp, err := p.httpClient.Do(req)
+	defer conn.Close()
+
+	deadline := time.Now().Add(2 * time.Second)
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+		deadline = ctxDeadline
+	}
+	_ = conn.SetReadDeadline(deadline)
+
+	line, err := bufio.NewReader(io.LimitReader(conn, 16<<10)).ReadString('\n')
 	lat := time.Since(start).Milliseconds()
 	if err != nil {
-		return probeResult{service: "nats", ok: false, latencyMs: lat, detail: "8222 监控不可达"}
+		return probeResult{service: "nats", ok: false, latencyMs: lat, detail: "协议握手超时"}
 	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 512<<10))
-	if err != nil || resp.StatusCode >= 400 {
-		return probeResult{service: "nats", ok: false, latencyMs: lat, detail: fmt.Sprintf("HTTP %d", resp.StatusCode)}
+	line = strings.TrimSpace(line)
+	if !strings.HasPrefix(line, "INFO ") {
+		return probeResult{service: "nats", ok: false, latencyMs: lat, detail: "非 NATS 协议响应"}
 	}
-	var varz struct {
-		Connections int    `json:"connections"`
-		InMsgs      uint64 `json:"in_msgs"`
-		OutMsgs     uint64 `json:"out_msgs"`
-		Mem         uint64 `json:"mem"`
+
+	var info struct {
+		Version   string `json:"version"`
+		JetStream bool   `json:"jetstream"`
 	}
-	if err := json.Unmarshal(body, &varz); err != nil {
-		return probeResult{service: "nats", ok: true, latencyMs: lat, detail: fmt.Sprintf("在线 (%dms)", lat)}
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "INFO ")), &info); err != nil {
+		return probeResult{service: "nats", ok: true, latencyMs: lat, detail: fmt.Sprintf("TCP 4222 协议正常 (%dms)", lat)}
 	}
-	detail := fmt.Sprintf("连接 %d · 消息 %d/%d (%dms)", varz.Connections, varz.InMsgs, varz.OutMsgs, lat)
-	return probeResult{service: "nats", ok: true, latencyMs: lat, detail: detail}
+
+	parts := make([]string, 0, 2)
+	if info.Version != "" {
+		parts = append(parts, "v"+strings.TrimPrefix(info.Version, "v"))
+	} else {
+		parts = append(parts, "协议正常")
+	}
+	if info.JetStream {
+		parts = append(parts, "JetStream")
+	}
+	return probeResult{
+		service:   "nats",
+		ok:        true,
+		latencyMs: lat,
+		detail:    fmt.Sprintf("NATS %s (%dms)", strings.Join(parts, " · "), lat),
+	}
 }
