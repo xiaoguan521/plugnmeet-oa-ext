@@ -121,8 +121,11 @@ func TestAdminLoginLockoutAndSessionFlow(t *testing.T) {
 	if activeRec.Code != http.StatusOK {
 		t.Fatalf("active rooms expected 200, got %d", activeRec.Code)
 	}
-	if !strings.Contains(activeRec.Body.String(), `"created_by":"emp_1"`) || !strings.Contains(activeRec.Body.String(), `"jgbh":"1301100001"`) {
-		t.Fatalf("expected merged redis metadata in active rooms response: %s", activeRec.Body.String())
+	if !strings.Contains(activeRec.Body.String(), `"created_by":"emp_1"`) ||
+		!strings.Contains(activeRec.Body.String(), `"jgbh":"1301100001"`) ||
+		!strings.Contains(activeRec.Body.String(), `"is_admin":true`) ||
+		!strings.Contains(activeRec.Body.String(), `"identity":"emp_1"`) {
+		t.Fatalf("expected merged redis metadata and snake_case participants in active rooms response: %s", activeRec.Body.String())
 	}
 
 	// End room

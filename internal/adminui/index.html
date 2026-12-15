@@ -686,8 +686,8 @@
             const pHTML = participants.length === 0
               ? '<span class="muted">当前房间内暂无在线成员（可能刚建房尚未进入或正在等待自动销毁）</span>'
               : participants.map((p) => `
-                  <span class="pill ${p.IsAdmin ? 'pill-host' : 'pill-guest'}">
-                    ${esc(p.Name || p.Identity)} (${esc(p.Identity)})${p.IsAdmin ? ' · 主持人' : ''}
+                  <span class="pill ${p.is_admin ? 'pill-host' : 'pill-guest'}">
+                    ${esc(p.name || p.identity)} (${esc(p.identity)})${p.is_admin ? ' · 主持人' : ''}
                   </span>
                 `).join('');
             row += `<tr><td colspan="6" style="padding-top:4px"><div class="participants-box">${pHTML}</div></td></tr>`;
@@ -930,9 +930,16 @@
           return true;
         });
 
+        // Prune any selection that is no longer visible under the active filter.
+        const visibleIds = new Set(rows.map((r) => r.record_id));
+        for (const id of Array.from(state.selectedRecs)) {
+          if (!visibleIds.has(id)) state.selectedRecs.delete(id);
+        }
+        $('recSelectAll').checked = rows.length > 0 && rows.every((r) => state.selectedRecs.has(r.record_id));
+
         const tbody = $('recordingsBody');
         if (rows.length === 0) {
-          tbody.innerHTML = '<tr><td colspan="6" class="empty">暂无符合条件的录制视频</td></tr>';
+          tbody.innerHTML = '<tr><td colspan="6" class="empty">当前页暂无符合条件的录制视频</td></tr>';
         } else {
           tbody.innerHTML = rows.map((r) => {
             const checked = state.selectedRecs.has(r.record_id) ? 'checked' : '';
@@ -957,7 +964,8 @@
 
         const page = Math.floor(state.recFrom / state.recLimit) + 1;
         const totalPages = Math.max(1, Math.ceil(state.recTotal / state.recLimit));
-        $('recPagerInfo').textContent = `共 ${state.recTotal} 条，第 ${page} / ${totalPages} 页`;
+        const filterNote = minAgeDays > 0 ? `（当前页匹配 ${rows.length} 条 ${minAgeDays} 天前录像）` : '';
+        $('recPagerInfo').textContent = `共 ${state.recTotal} 条，第 ${page} / ${totalPages} 页${filterNote}`;
         $('recPrevBtn').disabled = state.recFrom <= 0;
         $('recNextBtn').disabled = state.recFrom + state.recLimit >= state.recTotal;
         updateBatchBtn();
@@ -1004,10 +1012,13 @@
             openModal({
               title: `录制预览 - ${btn.dataset.room || id}`,
               large: true,
-              bodyHTML: `<video class="preview-video" controls autoplay preload="metadata" src="${esc(url)}"></video>`,
+              bodyHTML: `<video id="previewVideo" class="preview-video" controls autoplay preload="metadata" src="${esc(url)}"></video>
+                <p id="previewErr" class="err-msg hidden" style="margin-top:10px;margin-bottom:0">当前浏览器无法直接预览该视频格式，请点击下方「下载视频」本地播放。</p>`,
               footHTML: `<a class="btn btn-primary" href="${esc(url)}" download>下载视频</a>
                 <button class="btn" id="mCancel" type="button">关闭</button>`,
             });
+            const pv = $('previewVideo');
+            if (pv) pv.onerror = () => { const pe = $('previewErr'); if (pe) pe.classList.remove('hidden'); };
             $('mCancel').onclick = closeModal;
           } catch (err) {
             toast(err.message, 'err');
@@ -1061,10 +1072,20 @@
       }
 
       $('recSearchBtn').addEventListener('click', () => { state.recFrom = 0; loadRecordings(); });
-      $('recAgeFilter').addEventListener('change', renderRecordings);
+      $('recRoomFilter').addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { state.recFrom = 0; loadRecordings(); }
+      });
+      $('recAgeFilter').addEventListener('change', () => {
+        state.selectedRecs.clear();
+        $('recSelectAll').checked = false;
+        state.recLimit = Number($('recAgeFilter').value || 0) > 0 ? 100 : 20;
+        state.recFrom = 0;
+        loadRecordings();
+      });
       $('recResetBtn').addEventListener('click', () => {
         $('recRoomFilter').value = '';
         $('recAgeFilter').value = '0';
+        state.recLimit = 20;
         state.recFrom = 0;
         loadRecordings();
       });
@@ -1132,6 +1153,9 @@
       });
 
       $('pastSearchBtn').addEventListener('click', () => { state.pastFrom = 0; loadPastRooms(); });
+      $('pastRoomFilter').addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { state.pastFrom = 0; loadPastRooms(); }
+      });
       $('pastResetBtn').addEventListener('click', () => {
         $('pastRoomFilter').value = '';
         state.pastFrom = 0;

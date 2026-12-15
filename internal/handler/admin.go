@@ -244,18 +244,25 @@ func (h *AdminHandler) requireAuth(next func(w http.ResponseWriter, r *http.Requ
 	}
 }
 
+type adminParticipantItem struct {
+	Identity string `json:"identity"`
+	ExUserID string `json:"ex_user_id,omitempty"`
+	Name     string `json:"name"`
+	IsAdmin  bool   `json:"is_admin"`
+}
+
 type adminActiveRoomItem struct {
-	RoomID             string                  `json:"room_id"`
-	SID                string                  `json:"sid"`
-	RoomTitle          string                  `json:"room_title"`
-	JoinedParticipants int64                   `json:"joined_participants"`
-	IsRecording        bool                    `json:"is_recording"`
-	IsBreakoutRoom     bool                    `json:"is_breakout_room"`
-	CreationTime       int64                   `json:"creation_time"`
-	CreatedBy          string                  `json:"created_by,omitempty"`
-	OAMeetingID        string                  `json:"oa_meeting_id,omitempty"`
-	JGBH               string                  `json:"jgbh,omitempty"`
-	Participants       []pnm.ActiveParticipant `json:"participants"`
+	RoomID             string                 `json:"room_id"`
+	SID                string                 `json:"sid"`
+	RoomTitle          string                 `json:"room_title"`
+	JoinedParticipants int64                  `json:"joined_participants"`
+	IsRecording        bool                   `json:"is_recording"`
+	IsBreakoutRoom     bool                   `json:"is_breakout_room"`
+	CreationTime       int64                  `json:"creation_time"`
+	CreatedBy          string                 `json:"created_by,omitempty"`
+	OAMeetingID        string                 `json:"oa_meeting_id,omitempty"`
+	JGBH               string                 `json:"jgbh,omitempty"`
+	Participants       []adminParticipantItem `json:"participants"`
 }
 
 func (h *AdminHandler) handleActiveRooms(w http.ResponseWriter, r *http.Request, _ string) {
@@ -277,6 +284,15 @@ func (h *AdminHandler) handleActiveRooms(w http.ResponseWriter, r *http.Request,
 		if rm == nil {
 			continue
 		}
+		participants := make([]adminParticipantItem, 0, len(rm.Participants))
+		for _, p := range rm.Participants {
+			participants = append(participants, adminParticipantItem{
+				Identity: p.Identity,
+				ExUserID: p.ExUserID,
+				Name:     p.Name,
+				IsAdmin:  p.IsAdmin,
+			})
+		}
 		item := adminActiveRoomItem{
 			RoomID:             rm.RoomInfo.RoomID,
 			SID:                rm.RoomInfo.SID,
@@ -285,7 +301,7 @@ func (h *AdminHandler) handleActiveRooms(w http.ResponseWriter, r *http.Request,
 			IsRecording:        rm.RoomInfo.IsRecording == 1,
 			IsBreakoutRoom:     rm.RoomInfo.IsBreakoutRoom == 1,
 			CreationTime:       int64(rm.RoomInfo.CreationTime),
-			Participants:       rm.Participants,
+			Participants:       participants,
 		}
 		if item.JoinedParticipants == 0 && len(rm.Participants) > 0 {
 			item.JoinedParticipants = int64(len(rm.Participants))
@@ -850,6 +866,13 @@ func (h *AdminHandler) recordLoginFailure(ip string) {
 	defer h.loginMu.Unlock()
 
 	now := h.now()
+	if len(h.loginFail) > 1000 {
+		for k, v := range h.loginFail {
+			if !now.Before(v.lockedUntil) && now.Sub(v.windowStart) > adminLockoutWindow {
+				delete(h.loginFail, k)
+			}
+		}
+	}
 	att, ok := h.loginFail[ip]
 	if !ok || now.Sub(att.windowStart) > adminLockoutWindow {
 		att = &loginAttempt{windowStart: now}
