@@ -201,6 +201,37 @@ func TestAdminLoginLockoutAndSessionFlow(t *testing.T) {
 		t.Fatalf("download-url unexpected: %d %s", dlRec.Code, dlRec.Body.String())
 	}
 
+	// Recordings enrich room_title & exact SID-based room_status
+	fp.recordingsRes = &pnm.FetchRecordingsResult{
+		TotalRecordings: 2,
+		Limit:           20,
+		RecordingsList: []pnm.RecordingInfo{
+			{RecordID: "rec-live", RoomID: "room-100", RoomSID: "sid-100", FileSize: 12.5, CreationTime: 1765436000},
+			{RecordID: "rec-old", RoomID: "room-100", RoomSID: "sid-old", FileSize: 5.0, CreationTime: 1765430000},
+		},
+	}
+	fp.pastRoomsRes = &pnm.FetchPastRoomsResult{
+		TotalRooms: 1,
+		Limit:      100,
+		RoomsList: []pnm.PastRoomInfo{
+			{RoomID: "room-100", RoomSID: "sid-old", RoomTitle: "上周旧例会"},
+		},
+	}
+	recListReq := httptest.NewRequest(http.MethodGet, "/ext/admin/api/recordings", nil)
+	recListReq.AddCookie(sessionCookie)
+	recListRec := httptest.NewRecorder()
+	mux.ServeHTTP(recListRec, recListReq)
+	if recListRec.Code != http.StatusOK {
+		t.Fatalf("recordings list expected 200, got %d", recListRec.Code)
+	}
+	body := recListRec.Body.String()
+	if !strings.Contains(body, `"room_title":"周例会"`) ||
+		!strings.Contains(body, `"room_status":"active"`) ||
+		!strings.Contains(body, `"room_title":"上周旧例会"`) ||
+		!strings.Contains(body, `"room_status":"ended"`) {
+		t.Fatalf("expected enriched recording room_title and SID-scoped room_status, got: %s", body)
+	}
+
 	logoutReq := httptest.NewRequest(http.MethodPost, "/ext/admin/api/logout", nil)
 	logoutReq.AddCookie(sessionCookie)
 	logoutRec := httptest.NewRecorder()

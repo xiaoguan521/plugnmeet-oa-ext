@@ -619,6 +619,20 @@ func (h *AdminHandler) handlePastRooms(w http.ResponseWriter, r *http.Request, _
 	})
 }
 
+type adminRecordingItem struct {
+	RecordID         string                 `json:"record_id"`
+	RoomID           string                 `json:"room_id"`
+	RoomSID          string                 `json:"room_sid"`
+	RoomTitle        string                 `json:"room_title"`
+	RoomStatus       string                 `json:"room_status"` // "active" | "ended"
+	CreatedBy        string                 `json:"created_by,omitempty"`
+	FilePath         string                 `json:"file_path"`
+	FileSize         float64                `json:"file_size"`
+	CreationTime     pnm.FlexInt64          `json:"creation_time"`
+	RoomCreationTime pnm.FlexInt64          `json:"room_creation_time"`
+	Metadata         *pnm.RecordingMetadata `json:"metadata,omitempty"`
+}
+
 func (h *AdminHandler) handleRecordings(w http.ResponseWriter, r *http.Request, _ string) {
 	if r.Method != http.MethodGet {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"status": false, "msg": "method not allowed"})
@@ -630,6 +644,7 @@ func (h *AdminHandler) handleRecordings(w http.ResponseWriter, r *http.Request, 
 	if limit == 0 || limit > 100 {
 		limit = 20
 	}
+	summaryOnly := q.Get("summary") == "1"
 
 	var roomIDs []string
 	if rid := strings.TrimSpace(q.Get("room_id")); rid != "" {
@@ -650,9 +665,120 @@ func (h *AdminHandler) handleRecordings(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
+	activeBySID := make(map[string]*pnm.ActiveRoomInfo)
+	activeByID := make(map[string]*pnm.ActiveRoomInfo)
+	pastBySID := make(map[string]pnm.PastRoomInfo)
+	pastByID := make(map[string]pnm.PastRoomInfo)
+	redisMetaByID := make(map[string]*store.RoomHookMeta)
+
+	if !summaryOnly && len(res.RecordingsList) > 0 {
+		seenIDs := make(map[string]struct{}, len(res.RecordingsList))
+		uniqueIDs := make([]string, 0, len(res.RecordingsList))
+		for _, rec := range res.RecordingsList {
+			if rec.RoomID == "" {
+				continue
+			}
+			if _, ok := seenIDs[rec.RoomID]; !ok {
+				seenIDs[rec.RoomID] = struct{}{}
+				uniqueIDs = append(uniqueIDs, rec.RoomID)
+			}
+		}
+
+		if activeRooms, aErr := h.pnm.GetActiveRoomsInfo(r.Context()); aErr == nil {
+			for _, ar := range activeRooms {
+				if ar == nil {
+					continue
+				}
+				if ar.RoomInfo.SID != "" {
+					activeBySID[ar.RoomInfo.SID] = ar
+				}
+				if ar.RoomInfo.RoomID != "" {
+					activeByID[ar.RoomInfo.RoomID] = ar
+				}
+			}
+		}
+
+		if len(uniqueIDs) > 0 {
+			if pastRes, pErr := h.pnm.FetchPastRooms(r.Context(), pnm.FetchPastRoomsReq{
+				RoomIDs: uniqueIDs,
+				From:    0,
+				Limit:   100,
+				OrderBy: "DESC",
+			}); pErr == nil && pastRes != nil {
+				for _, pr := range pastRes.RoomsList {
+					if pr.RoomSID != "" {
+						pastBySID[pr.RoomSID] = pr
+					}
+					if pr.RoomID != "" {
+						if _, exists := pastByID[pr.RoomID]; !exists {
+							pastByID[pr.RoomID] = pr
+						}
+					}
+				}
+			}
+
+			if h.store != nil {
+				for _, rid := range uniqueIDs {
+					if meta, mErr := h.store.GetRoom(r.Context(), rid); mErr == nil && meta != nil {
+						redisMetaByID[rid] = meta
+					}
+				}
+			}
+		}
+	}
+
+	items := make([]adminRecordingItem, 0, len(res.RecordingsList))
 	var pageSizeMB float64
 	for _, rec := range res.RecordingsList {
 		pageSizeMB += rec.FileSize
+
+		item := adminRecordingItem{
+			RecordID:         rec.RecordID,
+			RoomID:           rec.RoomID,
+			RoomSID:          rec.RoomSID,
+			RoomStatus:       "ended",
+			FilePath:         rec.FilePath,
+			FileSize:         rec.FileSize,
+			CreationTime:     rec.CreationTime,
+			RoomCreationTime: rec.RoomCreationTime,
+			Metadata:         rec.Metadata,
+		}
+
+		// Match active room by exact SID first (so older recordings of a reused room_id stay "ended").
+		var activeMatch *pnm.ActiveRoomInfo
+		if rec.RoomSID != "" {
+			activeMatch = activeBySID[rec.RoomSID]
+		} else {
+			activeMatch = activeByID[rec.RoomID]
+		}
+		if activeMatch != nil {
+			item.RoomStatus = "active"
+			item.RoomTitle = strings.TrimSpace(activeMatch.RoomInfo.RoomTitle)
+		}
+
+		if item.RoomTitle == "" && rec.RoomSID != "" {
+			if pr, ok := pastBySID[rec.RoomSID]; ok {
+				item.RoomTitle = strings.TrimSpace(pr.RoomTitle)
+			}
+		}
+		if item.RoomTitle == "" {
+			if pr, ok := pastByID[rec.RoomID]; ok {
+				item.RoomTitle = strings.TrimSpace(pr.RoomTitle)
+			}
+		}
+		if item.RoomTitle == "" && rec.Metadata != nil {
+			item.RoomTitle = strings.TrimSpace(rec.Metadata.Title)
+		}
+		if meta := redisMetaByID[rec.RoomID]; meta != nil {
+			if item.RoomTitle == "" {
+				item.RoomTitle = strings.TrimSpace(meta.RoomTitle)
+			}
+			if meta.RoomSID == "" || rec.RoomSID == "" || meta.RoomSID == rec.RoomSID {
+				item.CreatedBy = meta.CreatedBy
+			}
+		}
+
+		items = append(items, item)
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -663,7 +789,7 @@ func (h *AdminHandler) handleRecordings(w http.ResponseWriter, r *http.Request, 
 			"from":         res.From,
 			"limit":        res.Limit,
 			"page_size_mb": pageSizeMB,
-			"recordings":   res.RecordingsList,
+			"recordings":   items,
 		},
 	})
 }

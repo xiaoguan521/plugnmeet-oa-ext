@@ -148,7 +148,10 @@
       font-size: 11px; font-weight: 500;
     }
     .pill-rec { background: rgba(245, 74, 69, 0.16); color: #fca5a5; border: 1px solid rgba(245, 74, 69, 0.35); }
+    .pill-active { background: rgba(40, 199, 111, 0.15); color: #6ee7b7; border: 1px solid rgba(40, 199, 111, 0.35); }
     .pill-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--danger); }
+    .pill-dot-green { width: 6px; height: 6px; border-radius: 50%; background: var(--success); }
+    .rec-id-cell { max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .pill-host { background: rgba(0, 110, 255, 0.2); color: #93c5fd; }
     .pill-guest { background: rgba(255, 255, 255, 0.08); color: #d1d5db; }
     .actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
@@ -326,6 +329,7 @@
               <tr>
                 <th style="width:36px"><input id="recSelectAll" type="checkbox" /></th>
                 <th>录制 ID</th>
+                <th>会议主题与状态</th>
                 <th>所属会议号</th>
                 <th>录制时间</th>
                 <th>文件大小</th>
@@ -895,7 +899,7 @@
       // ===== Recordings =====
       async function loadRecordingsSummary() {
         try {
-          const res = await api('/recordings?from=0&limit=1');
+          const res = await api('/recordings?from=0&limit=1&summary=1');
           $('statRecordingsTotal').textContent = res.data.total ?? 0;
         } catch {}
       }
@@ -939,20 +943,29 @@
 
         const tbody = $('recordingsBody');
         if (rows.length === 0) {
-          tbody.innerHTML = '<tr><td colspan="6" class="empty">当前页暂无符合条件的录制视频</td></tr>';
+          tbody.innerHTML = '<tr><td colspan="7" class="empty">当前页暂无符合条件的录制视频</td></tr>';
         } else {
           tbody.innerHTML = rows.map((r) => {
             const checked = state.selectedRecs.has(r.record_id) ? 'checked' : '';
+            const statusBadge = r.room_status === 'active'
+              ? '<span class="pill pill-active"><span class="pill-dot-green"></span>进行中</span>'
+              : '<span class="pill pill-guest">已结束</span>';
+            const titleText = r.room_title || '-';
+            const creatorText = r.created_by ? `<span class="muted">发起人: ${esc(r.created_by)}</span>` : '';
             return `
               <tr>
                 <td><input type="checkbox" class="rec-chk" data-id="${esc(r.record_id)}" ${checked} /></td>
-                <td class="mono">${esc(r.record_id)}</td>
+                <td class="mono rec-id-cell" title="${esc(r.record_id)}">${esc(r.record_id)}</td>
+                <td>
+                  <div style="font-weight:500">${esc(titleText)}</div>
+                  <div style="margin-top:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">${statusBadge}${creatorText}</div>
+                </td>
                 <td class="mono">${esc(r.room_id)}</td>
                 <td>${fmtTime(r.creation_time)}</td>
                 <td>${fmtSizeMB(r.file_size)}</td>
                 <td>
                   <div class="actions">
-                    <button class="btn btn-sm" data-act="preview-rec" data-id="${esc(r.record_id)}" data-room="${esc(r.room_id)}">在线预览</button>
+                    <button class="btn btn-sm" data-act="preview-rec" data-id="${esc(r.record_id)}" data-room="${esc(r.room_title || r.room_id)}">在线预览</button>
                     <button class="btn btn-sm" data-act="download-rec" data-id="${esc(r.record_id)}">下载</button>
                     <button class="btn btn-sm btn-danger" data-act="delete-rec" data-id="${esc(r.record_id)}">删除</button>
                   </div>
