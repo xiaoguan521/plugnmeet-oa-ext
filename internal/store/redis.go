@@ -22,6 +22,7 @@ type RoomHookMeta struct {
 	ShareCode     string `json:"share_code,omitempty"`
 	CreatedBy     string `json:"created_by,omitempty"`
 	CreatedAt     int64  `json:"created_at"`
+	EmptyTimeout  uint32 `json:"empty_timeout,omitempty"`
 }
 
 type RoomStore interface {

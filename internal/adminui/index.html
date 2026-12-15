@@ -154,6 +154,8 @@
     .rec-id-cell { max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .pill-host { background: rgba(0, 110, 255, 0.2); color: #93c5fd; }
     .pill-guest { background: rgba(255, 255, 255, 0.08); color: #d1d5db; }
+    .countdown-warn { color: #fbbf24; font-size: 12px; margin-top: 2px; }
+    .countdown-due { color: #fca5a5; font-size: 12px; margin-top: 2px; }
     .actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
     .empty { padding: 48px 16px; text-align: center; color: var(--muted); }
     .participants-box {
@@ -294,7 +296,7 @@
                 <th>会议号 / OA 编号</th>
                 <th>会议主题与状态</th>
                 <th>发起人 / 机构号</th>
-                <th>开始时间 / 时长</th>
+                <th>开始时间 / 自动结束</th>
                 <th>在线人数</th>
                 <th>操作</th>
               </tr>
@@ -365,7 +367,7 @@
                 <th>会议主题</th>
                 <th>开始时间</th>
                 <th>结束时间 / 时长</th>
-                <th>累计参会人数</th>
+                <th>最高峰人数</th>
                 <th>操作</th>
               </tr>
             </thead>
@@ -411,7 +413,9 @@
         pastTotal: 0,
         pastRooms: [],
         expandedPastRooms: new Set(),
+        serverOffsetSec: 0,
         timer: null,
+        tickTimer: null,
       };
 
       const $ = (id) => document.getElementById(id);
@@ -447,10 +451,53 @@
         return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
       }
 
+      function nowServerSec() {
+        return Math.floor(Date.now() / 1000) + (state.serverOffsetSec || 0);
+      }
+
       function fmtDuration(startUnix) {
         if (!startUnix) return '-';
-        const sec = Math.max(0, Math.floor(Date.now() / 1000) - Number(startUnix));
+        const sec = Math.max(0, nowServerSec() - Number(startUnix));
         return fmtSeconds(sec);
+      }
+
+      function fmtCountdown(sec) {
+        const s0 = Math.max(0, Math.floor(Number(sec || 0)));
+        const m = Math.floor(s0 / 60);
+        const s = s0 % 60;
+        return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+      }
+
+      function renderAutoEndInfo(startUnix, emptyTimeout, users) {
+        const timeoutSec = Number(emptyTimeout || 1800);
+        const mins = Math.max(1, Math.round(timeoutSec / 60));
+        if (Number(users || 0) > 0) {
+          return { cls: 'muted', text: `有人在线（空房满 ${mins} 分钟可自动关闭）` };
+        }
+        if (!startUnix) {
+          return { cls: 'muted', text: `空房满 ${mins} 分钟可自动关闭` };
+        }
+        const rem = Number(startUnix) + timeoutSec - nowServerSec();
+        if (rem > 0) {
+          return { cls: 'countdown-warn', text: `空房倒计时 ${fmtCountdown(rem)} 后自动关闭` };
+        }
+        return { cls: 'countdown-due', text: '已达空房超时，等待系统巡检关闭（≤5分钟）' };
+      }
+
+      function tickActiveCountdowns() {
+        if ($('appView').classList.contains('hidden') || state.tab !== 'active') return;
+        document.querySelectorAll('#activeBody .js-elapsed').forEach((el) => {
+          el.textContent = '已持续 ' + fmtDuration(Number(el.dataset.start || 0));
+        });
+        document.querySelectorAll('#activeBody .js-autoend').forEach((el) => {
+          const info = renderAutoEndInfo(
+            Number(el.dataset.start || 0),
+            Number(el.dataset.timeout || 1800),
+            Number(el.dataset.users || 0),
+          );
+          el.className = 'js-autoend ' + info.cls;
+          el.textContent = info.text;
+        });
       }
 
       function fmtSeconds(sec) {
@@ -545,6 +592,7 @@
 
       function showLogin() {
         stopAutoRefresh();
+        stopTickTimer();
         $('appView').classList.add('hidden');
         $('loginView').classList.remove('hidden');
         $('loginPass').value = '';
@@ -556,6 +604,16 @@
         $('appView').classList.remove('hidden');
         refreshAll();
         startAutoRefresh();
+        startTickTimer();
+      }
+
+      function startTickTimer() {
+        stopTickTimer();
+        state.tickTimer = setInterval(tickActiveCountdowns, 1000);
+      }
+
+      function stopTickTimer() {
+        if (state.tickTimer) { clearInterval(state.tickTimer); state.tickTimer = null; }
       }
 
       function startAutoRefresh() {
@@ -630,6 +688,9 @@
         try {
           const res = await api('/rooms/active');
           const d = res.data;
+          if (d.server_time) {
+            state.serverOffsetSec = Number(d.server_time) - Math.floor(Date.now() / 1000);
+          }
           state.activeRooms = d.rooms || [];
           $('statActiveRooms').textContent = d.active_room_count ?? 0;
           $('statTotalUsers').textContent = d.total_participants ?? 0;
@@ -672,6 +733,8 @@
             r.jgbh ? `机构: ${esc(r.jgbh)}` : '',
           ].filter(Boolean).join(' / ') || '-';
 
+          const autoEnd = renderAutoEndInfo(r.creation_time, r.empty_timeout, r.joined_participants);
+
           let row = `
             <tr>
               <td>
@@ -685,7 +748,8 @@
               <td><div class="muted" style="color:#d1d5db">${metaSub}</div></td>
               <td>
                 <div>${fmtTime(r.creation_time)}</div>
-                <div class="muted">已持续 ${fmtDuration(r.creation_time)}</div>
+                <div class="muted js-elapsed" data-start="${Number(r.creation_time || 0)}">已持续 ${fmtDuration(r.creation_time)}</div>
+                <div class="js-autoend ${autoEnd.cls}" data-start="${Number(r.creation_time || 0)}" data-timeout="${Number(r.empty_timeout || 1800)}" data-users="${Number(r.joined_participants || 0)}">${esc(autoEnd.text)}</div>
               </td>
               <td>
                 <button class="btn btn-sm" data-act="toggle-users" data-room="${esc(r.room_id)}">
@@ -702,13 +766,18 @@
             </tr>
           `;
           if (expanded) {
-            const pHTML = participants.length === 0
-              ? '<span class="muted">当前房间内暂无在线成员（可能刚建房尚未进入或正在等待自动销毁）</span>'
-              : participants.map((p) => `
-                  <span class="pill ${p.is_admin ? 'pill-host' : 'pill-guest'}">
-                    ${esc(p.name || p.identity)} (${esc(p.identity)})${p.is_admin ? ' · 主持人' : ''}
-                  </span>
-                `).join('');
+            let pHTML;
+            if (participants.length > 0) {
+              pHTML = participants.map((p) => `
+                <span class="pill ${p.is_admin ? 'pill-host' : 'pill-guest'}">
+                  ${esc(p.name || p.identity)} (${esc(p.identity)})${p.is_admin ? ' · 主持人' : ''}
+                </span>
+              `).join('');
+            } else if ((r.joined_participants ?? 0) > 0) {
+              pHTML = `<span class="muted">当前有 ${r.joined_participants} 人已进入房间（信令在线，媒体通道连接中或尚未建立）</span>`;
+            } else {
+              pHTML = '<span class="muted">当前房间内暂无在线成员（可能刚建房尚未进入或正在等待自动销毁）</span>';
+            }
             row += `<tr><td colspan="6" style="padding-top:4px"><div class="participants-box">${pHTML}</div></td></tr>`;
           }
           return row;
@@ -725,9 +794,14 @@
         const title = btn.dataset.title || roomId;
 
         if (act === 'toggle-users') {
-          if (state.expandedRooms.has(roomId)) state.expandedRooms.delete(roomId);
-          else state.expandedRooms.add(roomId);
-          renderActiveRooms();
+          if (state.expandedRooms.has(roomId)) {
+            state.expandedRooms.delete(roomId);
+            renderActiveRooms();
+          } else {
+            state.expandedRooms.add(roomId);
+            renderActiveRooms();
+            loadActiveRooms(true);
+          }
         } else if (act === 'end-room') {
           confirmEndRoom(roomId, title);
         } else if (act === 'join-link') {
@@ -804,6 +878,7 @@
             const d = res.data;
             $('jlUrlBox').textContent = d.public_join_url;
             $('jlOpenLink').href = d.relative_url;
+            $('jlOpenLink').onclick = () => { setTimeout(() => loadActiveRooms(true), 4000); };
             $('jlCopyBtn').onclick = () => copyText(d.public_join_url);
             $('jlResult').classList.remove('hidden');
             toast('入会链接已生成');
@@ -899,6 +974,7 @@
             const d = res.data;
             $('qcUrlBox').textContent = d.public_join_url;
             $('qcOpenLink').href = d.relative_url;
+            $('qcOpenLink').onclick = () => { setTimeout(() => loadActiveRooms(true), 4000); };
             $('qcCopyBtn').onclick = () => copyText(d.public_join_url);
             $('qcResult').classList.remove('hidden');
             toast(`已创建会议 ${d.room_id}`);
@@ -1157,10 +1233,21 @@
             const key = r.room_sid || (r.room_id + '@' + r.created);
             const expanded = state.expandedPastRooms.has(key);
             const participants = r.participants || [];
-            const spanText = fmtSpan(r.created, r.ended);
+            const isRunning = Boolean(r.is_running);
+            const spanText = isRunning ? '' : fmtSpan(r.created, r.ended);
+
+            const endedCell = isRunning
+              ? '<span class="pill pill-active"><span class="pill-dot-green"></span>进行中</span>'
+              : `<div>${fmtTime(r.ended)}</div>${spanText ? `<div class="muted">时长 ${spanText}</div>` : ''}`;
+
             let countCell;
-            if (r.has_analytics || participants.length > 0) {
-              countCell = `<button class="btn btn-sm" data-act="toggle-past-users" data-key="${esc(key)}">${r.joined_participants ?? participants.length} 人 ${expanded ? '▲' : '▼'}</button>`;
+            if (isRunning) {
+              countCell = `<span class="muted">在线 ${r.joined_participants ?? 0} 人</span>`;
+            } else if (r.has_analytics || participants.length > 0) {
+              const peak = r.peak_participants ?? r.joined_participants ?? participants.length;
+              const total = r.total_participants ?? participants.length;
+              const sub = total > peak ? `<div class="muted" style="margin-top:3px">累计 ${total} 人</div>` : '';
+              countCell = `<button class="btn btn-sm" data-act="toggle-past-users" data-key="${esc(key)}">峰值 ${peak} 人 ${expanded ? '▲' : '▼'}</button>${sub}`;
             } else if ((r.joined_participants ?? 0) > 0) {
               countCell = `${r.joined_participants} 人`;
             } else {
@@ -1172,17 +1259,14 @@
                 <td class="mono">${esc(r.room_id)}</td>
                 <td style="font-weight:500">${esc(r.room_title || '-')}</td>
                 <td>${fmtTime(r.created)}</td>
-                <td>
-                  <div>${fmtTime(r.ended)}</div>
-                  ${spanText ? `<div class="muted">时长 ${spanText}</div>` : ''}
-                </td>
+                <td>${endedCell}</td>
                 <td>${countCell}</td>
                 <td>
                   <button class="btn btn-sm" data-act="view-room-recs" data-room="${esc(r.room_id)}">查看录像</button>
                 </td>
               </tr>
             `;
-            if (expanded) {
+            if (expanded && !isRunning) {
               const pHTML = participants.length === 0
                 ? '<span class="muted">本场会议全程无人加入</span>'
                 : participants.map((p) => `

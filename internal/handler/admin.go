@@ -47,6 +47,7 @@ type AdminHandler struct {
 }
 
 type pastRoomAnalytics struct {
+	PeakParticipants  int64
 	TotalParticipants int64
 	Participants      []adminParticipantItem
 }
@@ -271,6 +272,7 @@ type adminActiveRoomItem struct {
 	IsRecording        bool                   `json:"is_recording"`
 	IsBreakoutRoom     bool                   `json:"is_breakout_room"`
 	CreationTime       int64                  `json:"creation_time"`
+	EmptyTimeout       uint32                 `json:"empty_timeout"`
 	CreatedBy          string                 `json:"created_by,omitempty"`
 	OAMeetingID        string                 `json:"oa_meeting_id,omitempty"`
 	JGBH               string                 `json:"jgbh,omitempty"`
@@ -308,14 +310,20 @@ func (h *AdminHandler) handleActiveRooms(w http.ResponseWriter, r *http.Request,
 				IsAdmin:  p.IsAdmin,
 			})
 		}
+		liveCount := int64(len(participants))
+		if liveCount == 0 && int64(rm.RoomInfo.JoinedParticipants) > 0 {
+			// User may be connected on NATS signaling before LiveKit media finishes connecting.
+			liveCount = int64(rm.RoomInfo.JoinedParticipants)
+		}
 		item := adminActiveRoomItem{
 			RoomID:             rm.RoomInfo.RoomID,
 			SID:                rm.RoomInfo.SID,
 			RoomTitle:          rm.RoomInfo.RoomTitle,
-			JoinedParticipants: int64(len(participants)),
+			JoinedParticipants: liveCount,
 			IsRecording:        rm.RoomInfo.IsRecording == 1,
 			IsBreakoutRoom:     rm.RoomInfo.IsBreakoutRoom == 1,
 			CreationTime:       int64(rm.RoomInfo.CreationTime),
+			EmptyTimeout:       1800, // plugNmeet-server default when unknown
 			Participants:       participants,
 		}
 		if h.store != nil {
@@ -328,6 +336,9 @@ func (h *AdminHandler) handleActiveRooms(w http.ResponseWriter, r *http.Request,
 				}
 				if item.CreationTime == 0 && meta.CreatedAt > 0 {
 					item.CreationTime = meta.CreatedAt
+				}
+				if meta.EmptyTimeout >= 120 {
+					item.EmptyTimeout = meta.EmptyTimeout
 				}
 			}
 		}
@@ -346,6 +357,7 @@ func (h *AdminHandler) handleActiveRooms(w http.ResponseWriter, r *http.Request,
 			"active_room_count":  len(items),
 			"total_participants": totalParticipants,
 			"recording_count":    recordingCount,
+			"server_time":        h.now().UTC().Unix(),
 		},
 	})
 }
@@ -519,9 +531,10 @@ func (h *AdminHandler) handleQuickCreate(w http.ResponseWriter, r *http.Request,
 	}
 	hostID := "ops_" + randomHex(4)
 
+	const quickCreateEmptyTimeout uint32 = 300
 	roomInfo, err := h.pnm.CreateRoom(r.Context(), pnm.CreateRoomReq{
 		RoomID:       roomID,
-		EmptyTimeout: 600,
+		EmptyTimeout: quickCreateEmptyTimeout,
 		Metadata: pnm.RoomMetadata{
 			RoomTitle: roomTitle,
 			RoomFeatures: pnm.RoomCreateFeatures{
@@ -547,11 +560,12 @@ func (h *AdminHandler) handleQuickCreate(w http.ResponseWriter, r *http.Request,
 
 	if h.store != nil {
 		_ = h.store.SaveRoom(r.Context(), store.RoomHookMeta{
-			RoomID:    roomInfo.RoomID,
-			RoomSID:   roomInfo.SID,
-			RoomTitle: roomTitle,
-			CreatedBy: adminUser,
-			CreatedAt: h.now().UTC().Unix(),
+			RoomID:       roomInfo.RoomID,
+			RoomSID:      roomInfo.SID,
+			RoomTitle:    roomTitle,
+			CreatedBy:    adminUser,
+			CreatedAt:    h.now().UTC().Unix(),
+			EmptyTimeout: quickCreateEmptyTimeout,
 		})
 	}
 
@@ -595,12 +609,155 @@ type adminPastRoomItem struct {
 	RoomID             string                 `json:"room_id"`
 	RoomSID            string                 `json:"room_sid"`
 	JoinedParticipants int64                  `json:"joined_participants"`
+	PeakParticipants   int64                  `json:"peak_participants"`
+	TotalParticipants  int64                  `json:"total_participants"`
+	IsRunning          bool                   `json:"is_running"`
 	HasAnalytics       bool                   `json:"has_analytics"`
 	Participants       []adminParticipantItem `json:"participants,omitempty"`
 	WebhookURL         string                 `json:"webhook_url,omitempty"`
 	Created            string                 `json:"created"`
 	Ended              string                 `json:"ended"`
 	AnalyticsFileID    string                 `json:"analytics_file_id,omitempty"`
+}
+
+func isZeroOrInvalidEndedTime(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return true
+	}
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02 15:04:05"} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t.IsZero() || t.Year() < 2000
+		}
+	}
+	return strings.HasPrefix(s, "0001-")
+}
+
+type timeInterval struct {
+	start int64
+	end   int64
+}
+
+func computePeakParticipants(users []pnm.AnalyticsUserInfo, roomEndedSec int64) int64 {
+	type sweepEvent struct {
+		ts    int64
+		delta int
+	}
+
+	roomEndedMs := roomEndedSec * 1000
+	var events []sweepEvent
+	var humanUsers int64
+
+	for _, u := range users {
+		if pnm.IsInternalUser(u.UserID) {
+			continue
+		}
+		humanUsers++
+
+		var joins, leaves []int64
+		for _, ev := range u.Events {
+			name := strings.ToLower(strings.TrimSpace(ev.Name))
+			isJoin := name == "joined" || name == "user_joined"
+			isLeave := name == "left" || name == "user_left"
+			if !isJoin && !isLeave {
+				continue
+			}
+			for _, v := range ev.Values {
+				ts := int64(v.Time)
+				if ts <= 0 && v.Value != "" {
+					if parsed, err := strconv.ParseInt(strings.TrimSpace(v.Value), 10, 64); err == nil {
+						ts = parsed
+					}
+				}
+				if ts <= 0 {
+					continue
+				}
+				// Normalize unix seconds to milliseconds if needed.
+				if ts < 1_000_000_000_000 {
+					ts *= 1000
+				}
+				if isJoin {
+					joins = append(joins, ts)
+				} else {
+					leaves = append(leaves, ts)
+				}
+			}
+		}
+
+		if len(joins) == 0 {
+			continue
+		}
+		sort.Slice(joins, func(i, j int) bool { return joins[i] < joins[j] })
+		sort.Slice(leaves, func(i, j int) bool { return leaves[i] < leaves[j] })
+
+		var intervals []timeInterval
+		li := 0
+		for _, jts := range joins {
+			for li < len(leaves) && leaves[li] < jts {
+				li++
+			}
+			var ets int64
+			if li < len(leaves) {
+				ets = leaves[li]
+				li++
+			} else if roomEndedMs > jts {
+				ets = roomEndedMs
+			} else {
+				ets = jts + 1
+			}
+			if ets <= jts {
+				ets = jts + 1
+			}
+			intervals = append(intervals, timeInterval{start: jts, end: ets})
+		}
+
+		// Merge overlapping intervals for the same user so quick reconnects don't double-count.
+		sort.Slice(intervals, func(i, j int) bool { return intervals[i].start < intervals[j].start })
+		merged := intervals[:0]
+		for _, iv := range intervals {
+			if len(merged) == 0 || iv.start > merged[len(merged)-1].end {
+				merged = append(merged, iv)
+			} else if iv.end > merged[len(merged)-1].end {
+				merged[len(merged)-1].end = iv.end
+			}
+		}
+		for _, iv := range merged {
+			events = append(events,
+				sweepEvent{ts: iv.start, delta: 1},
+				sweepEvent{ts: iv.end, delta: -1},
+			)
+		}
+	}
+
+	if len(events) == 0 {
+		if humanUsers > 0 {
+			return 1
+		}
+		return 0
+	}
+
+	sort.Slice(events, func(i, j int) bool {
+		if events[i].ts != events[j].ts {
+			return events[i].ts < events[j].ts
+		}
+		// Process departures before arrivals at the exact same millisecond.
+		return events[i].delta < events[j].delta
+	})
+
+	var cur, peak int64
+	for _, ev := range events {
+		cur += int64(ev.delta)
+		if cur > peak {
+			peak = cur
+		}
+	}
+	if peak == 0 && humanUsers > 0 {
+		peak = 1
+	}
+	if humanUsers > 0 && peak > humanUsers {
+		peak = humanUsers
+	}
+	return peak
 }
 
 func (h *AdminHandler) fetchPastRoomAnalytics(ctx context.Context, artifactID string) (*pastRoomAnalytics, error) {
@@ -650,11 +807,20 @@ func (h *AdminHandler) fetchPastRoomAnalytics(ctx context.Context, artifactID st
 	})
 
 	total := int64(len(participants))
-	if total == 0 && len(parsed.Users) == 0 && parsed.Room != nil && int64(parsed.Room.RoomTotalUsers) > 0 {
-		total = int64(parsed.Room.RoomTotalUsers)
+	var roomEndedSec int64
+	if parsed.Room != nil {
+		roomEndedSec = int64(parsed.Room.RoomEnded)
+		if total == 0 && len(parsed.Users) == 0 && int64(parsed.Room.RoomTotalUsers) > 0 {
+			total = int64(parsed.Room.RoomTotalUsers)
+		}
+	}
+	peak := computePeakParticipants(parsed.Users, roomEndedSec)
+	if peak == 0 && total > 0 {
+		peak = total
 	}
 
 	entry := &pastRoomAnalytics{
+		PeakParticipants:  peak,
 		TotalParticipants: total,
 		Participants:      participants,
 	}
@@ -700,23 +866,32 @@ func (h *AdminHandler) handlePastRooms(w http.ResponseWriter, r *http.Request, _
 
 	items := make([]adminPastRoomItem, len(res.RoomsList))
 	for i, pr := range res.RoomsList {
+		running := isZeroOrInvalidEndedTime(pr.Ended)
+		ended := pr.Ended
+		if running {
+			ended = ""
+		}
 		items[i] = adminPastRoomItem{
 			RoomTitle:          pr.RoomTitle,
 			RoomID:             pr.RoomID,
 			RoomSID:            pr.RoomSID,
 			JoinedParticipants: int64(pr.JoinedParticipants),
+			IsRunning:          running,
 			WebhookURL:         pr.WebhookURL,
 			Created:            pr.Created,
-			Ended:              pr.Ended,
+			Ended:              ended,
 			AnalyticsFileID:    pr.AnalyticsFileID,
 		}
 	}
 
-	// Enrich past rooms with real cumulative participant counts & member lists from
+	// Enrich past rooms with peak concurrent & cumulative participant counts from
 	// plugNmeet's MEETING_ANALYTICS artifact (DB joined_participants drops to 0 on room end).
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, 5)
 	for i := range items {
+		if items[i].IsRunning {
+			continue
+		}
 		artifactID := strings.TrimSpace(items[i].AnalyticsFileID)
 		if artifactID == "" {
 			continue
@@ -733,7 +908,9 @@ func (h *AdminHandler) handlePastRooms(w http.ResponseWriter, r *http.Request, _
 			}
 			if stats != nil {
 				items[idx].HasAnalytics = true
-				items[idx].JoinedParticipants = stats.TotalParticipants
+				items[idx].PeakParticipants = stats.PeakParticipants
+				items[idx].TotalParticipants = stats.TotalParticipants
+				items[idx].JoinedParticipants = stats.PeakParticipants
 				items[idx].Participants = stats.Participants
 			}
 		}(i, artifactID)

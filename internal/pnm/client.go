@@ -89,10 +89,22 @@ type AnalyticsRoomInfo struct {
 }
 
 type AnalyticsUserInfo struct {
-	UserID   string `json:"user_id"`
-	Name     string `json:"name"`
-	IsAdmin  bool   `json:"is_admin"`
-	ExUserID string `json:"ex_user_id,omitempty"`
+	UserID   string               `json:"user_id"`
+	Name     string               `json:"name"`
+	IsAdmin  bool                 `json:"is_admin"`
+	ExUserID string               `json:"ex_user_id,omitempty"`
+	Events   []AnalyticsEventData `json:"events,omitempty"`
+}
+
+type AnalyticsEventData struct {
+	Name   string                `json:"name"`
+	Total  uint32                `json:"total"`
+	Values []AnalyticsEventValue `json:"values,omitempty"`
+}
+
+type AnalyticsEventValue struct {
+	Time  FlexInt64 `json:"time"`
+	Value string    `json:"value"`
 }
 
 type HTTPClient struct {

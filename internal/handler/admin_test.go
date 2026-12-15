@@ -242,7 +242,7 @@ func TestAdminLoginLockoutAndSessionFlow(t *testing.T) {
 }
 
 func TestAdminParticipantCounts_ActiveRealtimeAndPastAnalyticsCache(t *testing.T) {
-	mux, fp, _, _ := newTestAdminMux(true, "pass123")
+	mux, fp, ms, _ := newTestAdminMux(true, "pass123")
 
 	loginReq := httptest.NewRequest(http.MethodPost, "/ext/admin/api/login", strings.NewReader(`{"username":"opsadmin","password":"pass123"}`))
 	loginRec := httptest.NewRecorder()
@@ -252,7 +252,13 @@ func TestAdminParticipantCounts_ActiveRealtimeAndPastAnalyticsCache(t *testing.T
 	}
 	cookie := loginRec.Result().Cookies()[0]
 
-	// 1. Active room: stale DB JoinedParticipants=9 should be ignored; RECORDER_BOT should be excluded.
+	// 1. Active rooms:
+	// - room-live: stale DB JoinedParticipants=9 is overridden by real LiveKit participants=2 (excluding RECORDER_BOT)
+	// - room-nats-only: LiveKit has 0 participants yet, but NATS/DB has 1 -> preserve 1 so user in room is not shown as 0
+	_ = ms.SaveRoom(context.Background(), store.RoomHookMeta{
+		RoomID:       "room-live",
+		EmptyTimeout: 300,
+	})
 	fp.activeRooms = []*pnm.ActiveRoomInfo{
 		{
 			RoomInfo: pnm.RoomInfo{
@@ -268,6 +274,14 @@ func TestAdminParticipantCounts_ActiveRealtimeAndPastAnalyticsCache(t *testing.T
 				{Identity: "RECORDER_BOT", Name: "Recorder", IsAdmin: false},
 			},
 		},
+		{
+			RoomInfo: pnm.RoomInfo{
+				RoomID:             "room-nats-only",
+				SID:                "sid-nats",
+				RoomTitle:          "信令在线会议",
+				JoinedParticipants: 1,
+			},
+		},
 	}
 	actReq := httptest.NewRequest(http.MethodGet, "/ext/admin/api/rooms/active", nil)
 	actReq.AddCookie(cookie)
@@ -278,9 +292,12 @@ func TestAdminParticipantCounts_ActiveRealtimeAndPastAnalyticsCache(t *testing.T
 	}
 	var actResp struct {
 		Data struct {
+			ServerTime        int64 `json:"server_time"`
 			TotalParticipants int64 `json:"total_participants"`
 			Rooms             []struct {
+				RoomID             string                 `json:"room_id"`
 				JoinedParticipants int64                  `json:"joined_participants"`
+				EmptyTimeout       uint32                 `json:"empty_timeout"`
 				Participants       []adminParticipantItem `json:"participants"`
 			} `json:"rooms"`
 		} `json:"data"`
@@ -288,15 +305,32 @@ func TestAdminParticipantCounts_ActiveRealtimeAndPastAnalyticsCache(t *testing.T
 	if err := json.Unmarshal(actRec.Body.Bytes(), &actResp); err != nil {
 		t.Fatalf("decode active resp: %v", err)
 	}
-	if actResp.Data.TotalParticipants != 2 || len(actResp.Data.Rooms) != 1 || actResp.Data.Rooms[0].JoinedParticipants != 2 || len(actResp.Data.Rooms[0].Participants) != 2 {
-		t.Fatalf("expected 2 real active participants excluding RECORDER_BOT, got %+v", actResp.Data)
+	if actResp.Data.ServerTime <= 0 || actResp.Data.TotalParticipants != 3 || len(actResp.Data.Rooms) != 2 {
+		t.Fatalf("unexpected active summary: %+v", actResp.Data)
+	}
+	if actResp.Data.Rooms[0].JoinedParticipants != 2 || actResp.Data.Rooms[0].EmptyTimeout != 300 || len(actResp.Data.Rooms[0].Participants) != 2 {
+		t.Fatalf("expected 2 real active participants and empty_timeout=300, got %+v", actResp.Data.Rooms[0])
+	}
+	if actResp.Data.Rooms[1].JoinedParticipants != 1 || actResp.Data.Rooms[1].EmptyTimeout != 1800 {
+		t.Fatalf("expected NATS fallback=1 and default empty_timeout=1800, got %+v", actResp.Data.Rooms[1])
 	}
 
-	// 2. Past rooms: DB joined_participants is 0, real count comes from analytics artifact and is cached.
+	// 2. Past rooms:
+	// - room-past-1: 3 cumulative users, max 2 concurrent (u1 [1000,3000], u2 [1500,2500], u3 [2800,3500]); RECORDER_BOT ignored
+	// - room-running-leak: Go zero ended time "0001-01-01T00:00:00Z" marked is_running=true with empty ended
+	// - room-past-no-art: ended without analytics artifact
 	fp.pastRoomsRes = &pnm.FetchPastRoomsResult{
-		TotalRooms: 2,
+		TotalRooms: 3,
 		Limit:      20,
 		RoomsList: []pnm.PastRoomInfo{
+			{
+				RoomID:             "room-running-leak",
+				RoomSID:            "sid-run",
+				RoomTitle:          "进行中漏出记录",
+				JoinedParticipants: 1,
+				Created:            "2026-12-15T09:10:01Z",
+				Ended:              "0001-01-01T00:00:00Z",
+			},
 			{
 				RoomID:             "room-past-1",
 				RoomSID:            "sid-past-1",
@@ -318,12 +352,36 @@ func TestAdminParticipantCounts_ActiveRealtimeAndPastAnalyticsCache(t *testing.T
 	}
 	fp.artifactFiles = map[string][]byte{
 		"art-1": []byte(`{
-			"room": {"room_id":"room-past-1","room_total_users":"4"},
+			"room": {"room_id":"room-past-1","room_total_users":"4","room_ended":"1765708500"},
 			"users": [
-				{"user_id":"u2","name":"李四","is_admin":false},
-				{"user_id":"u1","name":"张三","is_admin":true,"ex_user_id":"oa_1"},
-				{"user_id":"u3","name":"王五","is_admin":false},
-				{"user_id":"RECORDER_BOT","name":"Recorder","is_admin":false}
+				{
+					"user_id":"u2","name":"李四","is_admin":false,
+					"events":[
+						{"name":"joined","values":[{"time":"1765707000000"}]},
+						{"name":"left","values":[{"time":"1765707600000"}]}
+					]
+				},
+				{
+					"user_id":"u1","name":"张三","is_admin":true,"ex_user_id":"oa_1",
+					"events":[
+						{"name":"joined","values":[{"time":"1765706400000"}]},
+						{"name":"left","values":[{"time":"1765708200000"}]}
+					]
+				},
+				{
+					"user_id":"u3","name":"王五","is_admin":false,
+					"events":[
+						{"name":"joined","values":[{"time":"1765708000000"}]},
+						{"name":"left","values":[{"time":"1765708500000"}]}
+					]
+				},
+				{
+					"user_id":"RECORDER_BOT","name":"Recorder","is_admin":false,
+					"events":[
+						{"name":"joined","values":[{"time":"1765706400000"}]},
+						{"name":"left","values":[{"time":"1765708500000"}]}
+					]
+				}
 			]
 		}`),
 	}
@@ -344,15 +402,19 @@ func TestAdminParticipantCounts_ActiveRealtimeAndPastAnalyticsCache(t *testing.T
 		if err := json.Unmarshal(pastRec.Body.Bytes(), &pastResp); err != nil {
 			t.Fatalf("decode past resp: %v", err)
 		}
-		if len(pastResp.Data.Rooms) != 2 {
-			t.Fatalf("expected 2 past rooms, got %d", len(pastResp.Data.Rooms))
+		if len(pastResp.Data.Rooms) != 3 {
+			t.Fatalf("expected 3 past rooms, got %d", len(pastResp.Data.Rooms))
 		}
-		r1 := pastResp.Data.Rooms[0]
-		if !r1.HasAnalytics || r1.JoinedParticipants != 3 || len(r1.Participants) != 3 || r1.Participants[0].Name != "张三" || !r1.Participants[0].IsAdmin {
-			t.Fatalf("call %d unexpected enriched past room 1: %+v", call, r1)
+		r0 := pastResp.Data.Rooms[0]
+		if !r0.IsRunning || r0.Ended != "" || r0.JoinedParticipants != 1 {
+			t.Fatalf("call %d expected running room with cleared zero ended time, got %+v", call, r0)
 		}
-		r2 := pastResp.Data.Rooms[1]
-		if r2.HasAnalytics || r2.JoinedParticipants != 0 {
+		r1 := pastResp.Data.Rooms[1]
+		if r1.IsRunning || !r1.HasAnalytics || r1.PeakParticipants != 2 || r1.TotalParticipants != 3 || r1.JoinedParticipants != 2 || len(r1.Participants) != 3 || r1.Participants[0].Name != "张三" || !r1.Participants[0].IsAdmin {
+			t.Fatalf("call %d unexpected enriched past room 1 (want peak=2 total=3): %+v", call, r1)
+		}
+		r2 := pastResp.Data.Rooms[2]
+		if r2.IsRunning || r2.HasAnalytics || r2.JoinedParticipants != 0 {
 			t.Fatalf("call %d unexpected past room 2 without analytics: %+v", call, r2)
 		}
 	}

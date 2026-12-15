@@ -149,6 +149,7 @@ func (h *MeetingHandler) HandleCreateMeeting(w http.ResponseWriter, r *http.Requ
 		PTURL:         hookParams.PTURL,
 		CreatedBy:     req.Host.UserID,
 		CreatedAt:     h.now().UTC().Unix(),
+		EmptyTimeout:  pnmReq.EmptyTimeout,
 	}
 	// Preserve previously stored dynamic hook parameters (and same-SID share_code)
 	// on idempotent room re-creation; newly provided non-empty values still win.
@@ -347,9 +348,16 @@ func buildPNMCreateReq(req *CreateMeetingReq) pnm.CreateRoomReq {
 		extraData["oa_meeting_id"] = strings.TrimSpace(req.OAMeetingID)
 	}
 
+	// plugNmeet-server enforces empty_timeout >= 120s and falls back to 1800s (30m)
+	// if omitted or < 120s. Default to 300s (5m) when caller does not specify one.
+	emptyTimeout := req.EmptyTimeout
+	if emptyTimeout < 120 {
+		emptyTimeout = 300
+	}
+
 	return pnm.CreateRoomReq{
 		RoomID:          req.RoomID,
-		EmptyTimeout:    req.EmptyTimeout,
+		EmptyTimeout:    emptyTimeout,
 		MaxParticipants: req.MaxParticipants,
 		Metadata: pnm.RoomMetadata{
 			RoomTitle:           req.RoomTitle,
