@@ -12,6 +12,7 @@ import (
 
 	"plugnmeet-oa-ext/internal/config"
 	"plugnmeet-oa-ext/internal/handler"
+	"plugnmeet-oa-ext/internal/monitor"
 	"plugnmeet-oa-ext/internal/oa"
 	"plugnmeet-oa-ext/internal/pnm"
 	"plugnmeet-oa-ext/internal/store"
@@ -78,6 +79,17 @@ func main() {
 	meetingHandler := handler.NewMeetingHandler(cfg, pnmClient, roomStore)
 	clientHandler := handler.NewClientHandler(cfg, pnmClient, oaClient, roomStore)
 	adminHandler := handler.NewAdminHandler(cfg, pnmClient, roomStore)
+
+	var monCollector *monitor.Collector
+	if cfg.Admin.Enabled {
+		monCollector = monitor.NewCollector(monitor.Options{
+			PNMInternalURL: cfg.PlugNmeet.InternalURL,
+			RedisClient:    roomStore.Client(),
+		})
+		monCollector.Start(context.Background())
+		defer monCollector.Stop()
+		adminHandler.SetMonitor(monCollector)
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ext/healthz", func(w http.ResponseWriter, r *http.Request) {

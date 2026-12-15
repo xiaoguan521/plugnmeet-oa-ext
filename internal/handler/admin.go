@@ -21,6 +21,7 @@ import (
 
 	"plugnmeet-oa-ext/internal/adminui"
 	"plugnmeet-oa-ext/internal/config"
+	"plugnmeet-oa-ext/internal/monitor"
 	"plugnmeet-oa-ext/internal/pnm"
 	"plugnmeet-oa-ext/internal/store"
 )
@@ -36,6 +37,7 @@ type AdminHandler struct {
 	cfg     *config.Config
 	pnm     pnm.Client
 	store   store.RoomStore
+	monitor *monitor.Collector
 	now     func() time.Time
 	signKey []byte
 
@@ -78,6 +80,10 @@ func NewAdminHandler(cfg *config.Config, pnmClient pnm.Client, roomStore store.R
 	}
 }
 
+func (h *AdminHandler) SetMonitor(m *monitor.Collector) {
+	h.monitor = m
+}
+
 func (h *AdminHandler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/ext/admin", h.handleRootRedirect)
 	mux.HandleFunc("/ext/admin/", h.handlePage)
@@ -93,6 +99,8 @@ func (h *AdminHandler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/ext/admin/api/recordings", h.requireAuth(h.handleRecordings))
 	mux.HandleFunc("/ext/admin/api/recordings/download-url", h.requireAuth(h.handleRecordingDownloadURL))
 	mux.HandleFunc("/ext/admin/api/recordings/delete", h.requireAuth(h.handleDeleteRecordings))
+	mux.HandleFunc("/ext/admin/api/monitor/overview", h.requireAuth(h.handleMonitorOverview))
+	mux.HandleFunc("/ext/admin/api/monitor/history", h.requireAuth(h.handleMonitorHistory))
 }
 
 func (h *AdminHandler) handleRootRedirect(w http.ResponseWriter, r *http.Request) {
@@ -1213,6 +1221,39 @@ func (h *AdminHandler) handleDeleteRecordings(w http.ResponseWriter, r *http.Req
 			"deleted": deleted,
 			"failed":  failed,
 		},
+	})
+}
+
+func (h *AdminHandler) handleMonitorOverview(w http.ResponseWriter, r *http.Request, _ string) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"status": false, "msg": "method not allowed"})
+		return
+	}
+	if h.monitor == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"status": false, "msg": "监控采集器未启动"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": true,
+		"msg":    "success",
+		"data":   h.monitor.Overview(),
+	})
+}
+
+func (h *AdminHandler) handleMonitorHistory(w http.ResponseWriter, r *http.Request, _ string) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"status": false, "msg": "method not allowed"})
+		return
+	}
+	if h.monitor == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"status": false, "msg": "监控采集器未启动"})
+		return
+	}
+	rng := r.URL.Query().Get("range")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": true,
+		"msg":    "success",
+		"data":   h.monitor.QueryHistory(rng),
 	})
 }
 

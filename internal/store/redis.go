@@ -56,6 +56,13 @@ func (s *RedisRoomStore) Close() error {
 	return s.client.Close()
 }
 
+func (s *RedisRoomStore) Client() *redis.Client {
+	if s == nil {
+		return nil
+	}
+	return s.client
+}
+
 func (s *RedisRoomStore) SaveRoom(ctx context.Context, meta RoomHookMeta) error {
 	data, err := json.Marshal(meta)
 	if err != nil {

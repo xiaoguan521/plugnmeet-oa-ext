@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"plugnmeet-oa-ext/internal/config"
+	"plugnmeet-oa-ext/internal/monitor"
 	"plugnmeet-oa-ext/internal/pnm"
 	"plugnmeet-oa-ext/internal/store"
 )
@@ -421,5 +422,37 @@ func TestAdminParticipantCounts_ActiveRealtimeAndPastAnalyticsCache(t *testing.T
 
 	if fp.artifactCalls != 1 {
 		t.Fatalf("expected analytics artifact to be fetched once and cached, got %d calls", fp.artifactCalls)
+	}
+}
+
+func TestAdminMonitorEndpoints(t *testing.T) {
+	mux, _, _, h := newTestAdminMux(true, "pass123")
+	mon := monitor.NewCollector(monitor.Options{
+		DockerSocketPath: "/nonexistent/docker.sock",
+	})
+	h.SetMonitor(mon)
+
+	loginReq := httptest.NewRequest(http.MethodPost, "/ext/admin/api/login", strings.NewReader(`{"username":"opsadmin","password":"pass123"}`))
+	loginRec := httptest.NewRecorder()
+	mux.ServeHTTP(loginRec, loginReq)
+	if loginRec.Code != http.StatusOK {
+		t.Fatalf("login failed: %d", loginRec.Code)
+	}
+	cookie := loginRec.Result().Cookies()[0]
+
+	ovReq := httptest.NewRequest(http.MethodGet, "/ext/admin/api/monitor/overview", nil)
+	ovReq.AddCookie(cookie)
+	ovRec := httptest.NewRecorder()
+	mux.ServeHTTP(ovRec, ovReq)
+	if ovRec.Code != http.StatusOK || !strings.Contains(ovRec.Body.String(), `"capabilities"`) {
+		t.Fatalf("monitor overview unexpected: %d %s", ovRec.Code, ovRec.Body.String())
+	}
+
+	hiReq := httptest.NewRequest(http.MethodGet, "/ext/admin/api/monitor/history?range=6h", nil)
+	hiReq.AddCookie(cookie)
+	hiRec := httptest.NewRecorder()
+	mux.ServeHTTP(hiRec, hiReq)
+	if hiRec.Code != http.StatusOK || !strings.Contains(hiRec.Body.String(), `"range":"6h"`) {
+		t.Fatalf("monitor history unexpected: %d %s", hiRec.Code, hiRec.Body.String())
 	}
 }

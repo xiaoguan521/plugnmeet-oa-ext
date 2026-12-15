@@ -210,6 +210,63 @@
     }
     .toast.ok { border-color: rgba(40, 199, 111, 0.5); color: #86efac; }
     .toast.err { border-color: rgba(245, 74, 69, 0.5); color: #fca5a5; }
+
+    /* Monitor */
+    .mon-section { display: flex; flex-direction: column; gap: 16px; }
+    .mon-hint {
+      padding: 10px 14px; border-radius: 10px; font-size: 12.5px; line-height: 1.5;
+      background: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.3); color: #fde68a;
+    }
+    .mon-cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+    @media (max-width: 960px) { .mon-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    .mon-card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px;
+      display: flex; flex-direction: column; gap: 6px;
+    }
+    .mon-card-hd { display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--muted); }
+    .mon-card-val { font-size: 24px; font-weight: 700; letter-spacing: -0.02em; }
+    .mon-card-sub { font-size: 12px; color: var(--muted); line-height: 1.4; }
+    .prog-track { width: 100%; height: 6px; background: rgba(255, 255, 255, 0.08); border-radius: 99px; overflow: hidden; margin-top: 2px; }
+    .prog-bar { height: 100%; border-radius: 99px; transition: width .35s ease; }
+    .bar-ok { background: #28c76f; }
+    .bar-warn { background: #f59e0b; }
+    .bar-danger { background: #f54a45; }
+    .bar-blue { background: #3b82f6; }
+
+    .range-group { display: inline-flex; gap: 4px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 3px; }
+    .range-btn {
+      border: none; background: transparent; color: var(--muted); font-size: 12px; padding: 4px 10px;
+      border-radius: 6px; cursor: pointer;
+    }
+    .range-btn:hover { color: #fff; }
+    .range-btn.active { background: var(--primary); color: #fff; font-weight: 600; }
+
+    .charts-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; padding: 14px 16px; }
+    @media (max-width: 900px) { .charts-grid { grid-template-columns: 1fr; } }
+    .chart-box {
+      background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px;
+      position: relative;
+    }
+    .chart-hd { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
+    .chart-title { font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+    .chart-meta { font-size: 11.5px; color: var(--muted); }
+    .chart-legend { display: inline-flex; align-items: center; gap: 10px; font-size: 11.5px; color: var(--muted); }
+    .legend-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; }
+    .chart-svg-wrap { position: relative; width: 100%; height: 170px; }
+    .chart-svg-wrap svg { width: 100%; height: 100%; display: block; overflow: visible; }
+    .chart-tip {
+      position: absolute; pointer-events: none; z-index: 10; display: none;
+      background: rgba(15, 17, 22, 0.94); border: 1px solid rgba(255, 255, 255, 0.16);
+      border-radius: 8px; padding: 6px 10px; font-size: 11.5px; color: #f3f4f6;
+      white-space: nowrap; box-shadow: 0 8px 20px rgba(0, 0, 0, 0.45);
+    }
+
+    .disk-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; padding: 14px 16px; }
+    .disk-item { background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
+    .disk-item-hd { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 6px; }
+    .pill-warn { background: rgba(245, 158, 11, 0.16); color: #fcd34d; border: 1px solid rgba(245, 158, 11, 0.35); }
+    .pill-err { background: rgba(245, 74, 69, 0.18); color: #fca5a5; border: 1px solid rgba(245, 74, 69, 0.4); }
+    .row-alert td { background: rgba(245, 74, 69, 0.06); }
   </style>
 </head>
 <body>
@@ -277,6 +334,7 @@
         <button class="tab-btn active" data-tab="active" type="button">进行中会议</button>
         <button class="tab-btn" data-tab="recordings" type="button">录制视频管理</button>
         <button class="tab-btn" data-tab="past" type="button">历史会议记录</button>
+        <button class="tab-btn" data-tab="monitor" type="button">服务器与组件监控</button>
       </nav>
 
       <!-- Tab 1: Active Rooms -->
@@ -382,6 +440,133 @@
           </div>
         </div>
       </section>
+
+      <!-- Tab 4: Server & Component Monitor -->
+      <section id="tab-monitor" class="mon-section hidden">
+        <div id="monCapHint" class="mon-hint hidden"></div>
+
+        <div class="mon-cards">
+          <div class="mon-card">
+            <div class="mon-card-hd">
+              <span>CPU 使用率</span>
+              <span id="monCpuCores" class="mono">-</span>
+            </div>
+            <div id="monCpuVal" class="mon-card-val">-</div>
+            <div class="prog-track"><div id="monCpuBar" class="prog-bar bar-ok" style="width:0%"></div></div>
+            <div id="monCpuSub" class="mon-card-sub">负载: -</div>
+          </div>
+
+          <div class="mon-card">
+            <div class="mon-card-hd">
+              <span>内存使用率</span>
+              <span id="monMemSwap" class="mono">-</span>
+            </div>
+            <div id="monMemVal" class="mon-card-val">-</div>
+            <div class="prog-track"><div id="monMemBar" class="prog-bar bar-ok" style="width:0%"></div></div>
+            <div id="monMemSub" class="mon-card-sub">-</div>
+          </div>
+
+          <div class="mon-card">
+            <div class="mon-card-hd">
+              <span>实时网络带宽</span>
+              <span id="monNetIfaces" class="mono">-</span>
+            </div>
+            <div id="monNetVal" class="mon-card-val" style="font-size:20px">-</div>
+            <div id="monNetSub" class="mon-card-sub">累计流量: -</div>
+          </div>
+
+          <div class="mon-card">
+            <div class="mon-card-hd">
+              <span>硬盘使用率</span>
+              <span id="monUptime" class="mono">-</span>
+            </div>
+            <div id="monDiskVal" class="mon-card-val">-</div>
+            <div class="prog-track"><div id="monDiskBar" class="prog-bar bar-ok" style="width:0%"></div></div>
+            <div id="monDiskSub" class="mon-card-sub">-</div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="toolbar">
+            <div class="toolbar-left">
+              <span style="font-weight:600;font-size:14px">服务器性能历史趋势</span>
+              <div class="range-group" id="monRangeGroup">
+                <button class="range-btn" data-range="15m" type="button">15分钟</button>
+                <button class="range-btn active" data-range="1h" type="button">1小时</button>
+                <button class="range-btn" data-range="6h" type="button">6小时</button>
+                <button class="range-btn" data-range="24h" type="button">24小时</button>
+              </div>
+            </div>
+            <div class="toolbar-right">
+              <span id="monUpdatedAt" class="muted"></span>
+            </div>
+          </div>
+          <div class="charts-grid">
+            <div class="chart-box">
+              <div class="chart-hd">
+                <div class="chart-title">CPU 使用率 (%)</div>
+                <div id="chartCpuMeta" class="chart-meta">-</div>
+              </div>
+              <div id="chartCpu" class="chart-svg-wrap"></div>
+            </div>
+            <div class="chart-box">
+              <div class="chart-hd">
+                <div class="chart-title">内存使用率 (%)</div>
+                <div id="chartMemMeta" class="chart-meta">-</div>
+              </div>
+              <div id="chartMem" class="chart-svg-wrap"></div>
+            </div>
+            <div class="chart-box">
+              <div class="chart-hd">
+                <div class="chart-title">
+                  <span>网络带宽 (Mbps)</span>
+                  <span class="chart-legend">
+                    <span><i class="legend-dot" style="background:#38bdf8"></i>下行</span>
+                    <span><i class="legend-dot" style="background:#a78bfa"></i>上行</span>
+                  </span>
+                </div>
+                <div id="chartNetMeta" class="chart-meta">-</div>
+              </div>
+              <div id="chartNet" class="chart-svg-wrap"></div>
+            </div>
+            <div class="chart-box">
+              <div class="chart-hd">
+                <div class="chart-title">硬盘使用率 (%)</div>
+                <div id="chartDiskMeta" class="chart-meta">-</div>
+              </div>
+              <div id="chartDisk" class="chart-svg-wrap"></div>
+            </div>
+          </div>
+          <div id="monDiskList" class="disk-grid" style="border-top:1px solid var(--border)"></div>
+        </div>
+
+        <div class="panel">
+          <div class="toolbar">
+            <div class="toolbar-left">
+              <span style="font-weight:600;font-size:14px">PlugNmeet 核心组件运行情况</span>
+              <span id="monCompSummary" class="muted"></span>
+            </div>
+            <div class="toolbar-right">
+              <span id="monSelfInfo" class="muted"></span>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>组件 / 容器</th>
+                  <th>运行状态</th>
+                  <th>运行时长 / 重启</th>
+                  <th>CPU / 内存</th>
+                  <th>协议探活与指标</th>
+                  <th>镜像版本</th>
+                </tr>
+              </thead>
+              <tbody id="monComponentsBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
     </main>
   </div>
 
@@ -413,6 +598,7 @@
         pastTotal: 0,
         pastRooms: [],
         expandedPastRooms: new Set(),
+        monRange: '1h',
         serverOffsetSec: 0,
         timer: null,
         tickTimer: null,
@@ -620,9 +806,9 @@
         stopAutoRefresh();
         if ($('autoRefreshChk').checked) {
           state.timer = setInterval(() => {
-            if (!$('appView').classList.contains('hidden') && state.tab === 'active') {
-              loadActiveRooms(true);
-            }
+            if ($('appView').classList.contains('hidden')) return;
+            if (state.tab === 'active') loadActiveRooms(true);
+            if (state.tab === 'monitor') loadMonitor(true);
           }, 15000);
         }
       }
@@ -668,10 +854,11 @@
       function switchTab(tab) {
         state.tab = tab;
         document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
-        ['active', 'recordings', 'past'].forEach((t) => $('tab-' + t).classList.toggle('hidden', t !== tab));
+        ['active', 'recordings', 'past', 'monitor'].forEach((t) => $('tab-' + t).classList.toggle('hidden', t !== tab));
         if (tab === 'active') loadActiveRooms();
         if (tab === 'recordings') loadRecordings();
         if (tab === 'past') loadPastRooms();
+        if (tab === 'monitor') loadMonitor();
       }
 
       function refreshAll() {
@@ -679,6 +866,7 @@
         loadRecordingsSummary();
         if (state.tab === 'recordings') loadRecordings();
         if (state.tab === 'past') loadPastRooms();
+        if (state.tab === 'monitor') loadMonitor();
       }
 
       $('refreshBtn').addEventListener('click', refreshAll);
@@ -1321,6 +1509,324 @@
           state.pastFrom += state.pastLimit;
           loadPastRooms();
         }
+      });
+
+      // ===== Server & Component Monitor =====
+      function fmtBytes(bytes) {
+        const b = Number(bytes || 0);
+        if (b >= 1024 ** 4) return (b / 1024 ** 4).toFixed(2) + ' TB';
+        if (b >= 1024 ** 3) return (b / 1024 ** 3).toFixed(2) + ' GB';
+        if (b >= 1024 ** 2) return (b / 1024 ** 2).toFixed(1) + ' MB';
+        if (b >= 1024) return (b / 1024).toFixed(1) + ' KB';
+        return b + ' B';
+      }
+
+      function fmtUptime(sec) {
+        const s = Math.max(0, Math.floor(Number(sec || 0)));
+        if (!s) return '-';
+        const d = Math.floor(s / 86400);
+        const h = Math.floor((s % 86400) / 3600);
+        const m = Math.floor((s % 3600) / 60);
+        if (d > 0) return `${d}天 ${h}小时`;
+        if (h > 0) return `${h}小时 ${m}分`;
+        return `${m}分`;
+      }
+
+      function fmtShortClock(unixSec) {
+        const d = new Date(Number(unixSec) * 1000);
+        if (isNaN(d.getTime())) return '';
+        const pad = (x) => String(x).padStart(2, '0');
+        return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+      }
+
+      function barClassForPct(pct) {
+        const n = Number(pct || 0);
+        if (n >= 85) return 'bar-danger';
+        if (n >= 70) return 'bar-warn';
+        return 'bar-ok';
+      }
+
+      async function loadMonitor(silent = false) {
+        try {
+          const [ovRes, hiRes] = await Promise.all([
+            api('/monitor/overview'),
+            api('/monitor/history?range=' + encodeURIComponent(state.monRange)),
+          ]);
+          renderMonitorOverview(ovRes.data);
+          renderMonitorHistory(hiRes.data);
+          $('monUpdatedAt').textContent = '更新于 ' + fmtTime(Date.now());
+        } catch (err) {
+          if (!silent) toast(err.message, 'err');
+        }
+      }
+
+      function renderMonitorOverview(d) {
+        if (!d) return;
+        const cap = d.capabilities || {};
+        const missing = [];
+        if (!cap.host_proc_mounted) missing.push('/proc:/host/proc:ro（宿主机真实网卡与CPU/内存）');
+        if (!cap.host_data_mounted) missing.push('/opt/plugnmeet:/host/data:ro（录像数据盘容量）');
+        if (!cap.docker_connected) missing.push('/var/run/docker.sock:/var/run/docker.sock:ro（全部9个容器实时CPU/内存/重启数）');
+        const hintEl = $('monCapHint');
+        if (missing.length > 0) {
+          hintEl.innerHTML = `提示：当前未挂载只读监控路径 ${missing.map((x) => `<span class="mono">${esc(x)}</span>`).join('、')}，已自动降级显示可用指标。可在 docker-compose.yml 为 plugnmeet-oa-ext 补充只读挂载获取完整宿主机与容器数据。`;
+          hintEl.classList.remove('hidden');
+        } else {
+          hintEl.classList.add('hidden');
+        }
+
+        const h = d.host || {};
+        $('monCpuCores').textContent = (h.cpu_cores || '-') + ' 核';
+        $('monCpuVal').textContent = Number(h.cpu_percent || 0).toFixed(1) + '%';
+        $('monCpuBar').className = 'prog-bar ' + barClassForPct(h.cpu_percent);
+        $('monCpuBar').style.width = Math.min(100, Math.max(0, Number(h.cpu_percent || 0))) + '%';
+        $('monCpuSub').textContent = `负载 (1/5/15m): ${Number(h.load1 || 0).toFixed(2)} / ${Number(h.load5 || 0).toFixed(2)} / ${Number(h.load15 || 0).toFixed(2)}`;
+
+        $('monMemSwap').textContent = h.swap_total_bytes > 0 ? `Swap ${Number(h.swap_percent || 0).toFixed(0)}%` : 'Swap 未启用';
+        $('monMemVal').textContent = Number(h.mem_percent || 0).toFixed(1) + '%';
+        $('monMemBar').className = 'prog-bar ' + barClassForPct(h.mem_percent);
+        $('monMemBar').style.width = Math.min(100, Math.max(0, Number(h.mem_percent || 0))) + '%';
+        $('monMemSub').textContent = h.mem_total_bytes > 0
+          ? `已用 ${fmtBytes(h.mem_used_bytes)} / 总计 ${fmtBytes(h.mem_total_bytes)}`
+          : '-';
+
+        const ifaces = (h.net_interfaces || []).slice(0, 3).join(', ');
+        $('monNetIfaces').textContent = ifaces || 'net';
+        $('monNetVal').innerHTML = `<span style="color:#38bdf8">↓ ${Number(h.net_rx_mbps || 0).toFixed(2)}</span> <span class="muted" style="font-size:13px">/</span> <span style="color:#a78bfa">↑ ${Number(h.net_tx_mbps || 0).toFixed(2)}</span> <span class="muted" style="font-size:12px">Mbps</span>`;
+        $('monNetSub').textContent = `累计 ↓ ${fmtBytes(h.net_rx_bytes_total)} · ↑ ${fmtBytes(h.net_tx_bytes_total)}`;
+
+        $('monUptime').textContent = h.uptime_sec ? '运行 ' + fmtUptime(h.uptime_sec) : '-';
+        const disks = h.disks || [];
+        const primaryDisk = disks[0];
+        if (primaryDisk) {
+          $('monDiskVal').textContent = Number(primaryDisk.used_percent || 0).toFixed(1) + '%';
+          $('monDiskBar').className = 'prog-bar ' + barClassForPct(primaryDisk.used_percent);
+          $('monDiskBar').style.width = Math.min(100, Math.max(0, Number(primaryDisk.used_percent || 0))) + '%';
+          $('monDiskSub').textContent = `${primaryDisk.label} · 剩余 ${fmtBytes(primaryDisk.free_bytes)} / ${fmtBytes(primaryDisk.total_bytes)}`;
+        } else {
+          $('monDiskVal').textContent = '-';
+          $('monDiskBar').style.width = '0%';
+          $('monDiskSub').textContent = '-';
+        }
+
+        $('monDiskList').innerHTML = disks.length === 0
+          ? '<div class="muted">暂无磁盘分区信息</div>'
+          : disks.map((dk) => `
+              <div class="disk-item">
+                <div class="disk-item-hd">
+                  <div><strong>${esc(dk.label)}</strong> <span class="mono muted">${esc(dk.path)}</span></div>
+                  <div class="mono" style="font-weight:600">${Number(dk.used_percent || 0).toFixed(1)}%</div>
+                </div>
+                <div class="prog-track"><div class="prog-bar ${barClassForPct(dk.used_percent)}" style="width:${Math.min(100, Math.max(0, Number(dk.used_percent || 0)))}%"></div></div>
+                <div class="muted" style="margin-top:6px">已用 ${fmtBytes(dk.used_bytes)} · 剩余 ${fmtBytes(dk.free_bytes)} · 总计 ${fmtBytes(dk.total_bytes)}</div>
+              </div>
+            `).join('');
+
+        // Components table
+        const comps = d.components || [];
+        const abnormalCnt = comps.filter((c) => {
+          const st = (c.state || '').toLowerCase();
+          return (c.probe_ok === false) || (st !== 'running' && st !== 'healthy');
+        }).length;
+        $('monCompSummary').textContent = abnormalCnt > 0
+          ? `共 ${comps.length} 个组件，${abnormalCnt} 个异常`
+          : `共 ${comps.length} 个组件，全部运行正常`;
+
+        const self = d.self || {};
+        $('monSelfInfo').textContent = `采集器已记录 ${self.history_points ?? 0} 个历史采样点 · 协程 ${self.goroutines ?? '-'} · 堆 ${self.heap_alloc_mb ?? '-'} MB`;
+
+        const tbody = $('monComponentsBody');
+        if (comps.length === 0) {
+          tbody.innerHTML = '<tr><td colspan="6" class="empty">正在采集组件状态...</td></tr>';
+          return;
+        }
+        tbody.innerHTML = comps.map((c) => {
+          const st = (c.state || 'unknown').toLowerCase();
+          const isBad = (c.probe_ok === false) || (st !== 'running' && st !== 'healthy');
+          let badge;
+          if (st === 'running' || st === 'healthy') {
+            badge = `<span class="pill pill-active"><span class="pill-dot-green"></span>运行中</span>`;
+          } else if (st === 'restarting') {
+            badge = `<span class="pill pill-warn">重启中</span>`;
+          } else {
+            badge = `<span class="pill pill-err">${esc(c.state || '异常')}</span>`;
+          }
+          const restartHtml = c.restart_count > 0
+            ? `<div style="color:#fbbf24;font-size:12px">已重启 ${c.restart_count} 次</div>`
+            : `<div class="muted">重启 0 次</div>`;
+          const statsHtml = c.has_stats
+            ? `<div class="mono">CPU ${Number(c.cpu_percent || 0).toFixed(1)}%</div><div class="muted">内存 ${fmtBytes(c.mem_used_bytes)}</div>`
+            : '<span class="muted">-</span>';
+          let probeHtml = '<span class="muted">-</span>';
+          if (c.probe_detail) {
+            const pColor = c.probe_ok === false ? '#fca5a5' : '#86efac';
+            probeHtml = `<span style="color:${pColor};font-size:12.5px">${esc(c.probe_detail)}</span>`;
+          }
+          return `
+            <tr class="${isBad ? 'row-alert' : ''}">
+              <td>
+                <div style="font-weight:600">${esc(c.service)}</div>
+                ${c.container_name ? `<div class="mono muted">${esc(c.container_name)}</div>` : ''}
+              </td>
+              <td>
+                <div>${badge}</div>
+                ${c.status_text ? `<div class="muted" style="margin-top:3px">${esc(c.status_text)}</div>` : ''}
+              </td>
+              <td>
+                <div>${c.uptime_sec > 0 ? fmtUptime(c.uptime_sec) : '-'}</div>
+                ${restartHtml}
+              </td>
+              <td>${statsHtml}</td>
+              <td>${probeHtml}</td>
+              <td class="mono muted">${esc(c.image || '-')}</td>
+            </tr>
+          `;
+        }).join('');
+      }
+
+      function renderMonitorHistory(d) {
+        const pts = (d && d.points) || [];
+        const sum = (d && d.summary) || {};
+        $('chartCpuMeta').textContent = `峰值 ${Number(sum.peak_cpu || 0).toFixed(1)}% · 均值 ${Number(sum.avg_cpu || 0).toFixed(1)}%`;
+        $('chartMemMeta').textContent = `峰值 ${Number(sum.peak_mem || 0).toFixed(1)}%`;
+        $('chartNetMeta').textContent = `峰值 ↓${Number(sum.peak_rx_mbps || 0).toFixed(2)} / ↑${Number(sum.peak_tx_mbps || 0).toFixed(2)} Mbps`;
+        $('chartDiskMeta').textContent = `峰值 ${Number(sum.peak_disk || 0).toFixed(1)}%`;
+
+        renderSVGChart($('chartCpu'), pts, {
+          unit: '%',
+          fixedMax: 100,
+          series: [{ key: 'cpu', label: 'CPU', color: '#3b82f6' }],
+        });
+        renderSVGChart($('chartMem'), pts, {
+          unit: '%',
+          fixedMax: 100,
+          series: [{ key: 'mem', label: '内存', color: '#28c76f' }],
+        });
+        renderSVGChart($('chartNet'), pts, {
+          unit: ' Mbps',
+          minMax: 1,
+          series: [
+            { key: 'rx_mbps', label: '下行', color: '#38bdf8' },
+            { key: 'tx_mbps', label: '上行', color: '#a78bfa' },
+          ],
+        });
+        renderSVGChart($('chartDisk'), pts, {
+          unit: '%',
+          fixedMax: 100,
+          series: [{ key: 'disk', label: '硬盘', color: '#f59e0b' }],
+        });
+      }
+
+      function renderSVGChart(container, points, cfg) {
+        if (!container) return;
+        if (!points || points.length === 0) {
+          container.innerHTML = '<div class="muted" style="height:100%;display:flex;align-items:center;justify-content:center">采集缓冲中，请稍候 10 秒后刷新...</div>';
+          return;
+        }
+        const W = 520, H = 165;
+        const padL = 40, padR = 12, padT = 10, padB = 22;
+        const plotW = W - padL - padR;
+        const plotH = H - padT - padB;
+
+        let maxVal = cfg.fixedMax || 0;
+        if (!maxVal) {
+          for (const p of points) {
+            for (const s of cfg.series) {
+              const v = Number(p[s.key] || 0);
+              if (v > maxVal) maxVal = v;
+            }
+          }
+          maxVal = Math.max(cfg.minMax || 1, maxVal * 1.2);
+          // Round up cleanly
+          const mag = Math.pow(10, Math.floor(Math.log10(maxVal)));
+          maxVal = Math.ceil(maxVal / mag * 2) / 2 * mag;
+        }
+
+        const xAt = (i) => points.length === 1 ? padL + plotW / 2 : padL + (i / (points.length - 1)) * plotW;
+        const yAt = (v) => padT + plotH - (Math.min(maxVal, Math.max(0, Number(v || 0))) / maxVal) * plotH;
+
+        let gridSVG = '';
+        for (let g = 0; g <= 4; g++) {
+          const val = (maxVal * (4 - g)) / 4;
+          const y = padT + (plotH * g) / 4;
+          const lbl = maxVal >= 10 ? Math.round(val) : val.toFixed(1);
+          gridSVG += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="rgba(255,255,255,0.07)" stroke-width="1" />`;
+          gridSVG += `<text x="${padL - 6}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" fill="#9ca3af" font-size="10">${lbl}</text>`;
+        }
+
+        const xTicks = points.length >= 4 ? [0, Math.floor((points.length - 1) / 3), Math.floor(((points.length - 1) * 2) / 3), points.length - 1] : [0, points.length - 1];
+        const usedX = new Set();
+        for (const idx of xTicks) {
+          if (usedX.has(idx)) continue;
+          usedX.add(idx);
+          const x = xAt(idx);
+          gridSVG += `<text x="${x.toFixed(1)}" y="${H - 4}" text-anchor="middle" fill="#9ca3af" font-size="10">${fmtShortClock(points[idx].ts)}</text>`;
+        }
+
+        let defsSVG = '';
+        let pathsSVG = '';
+        cfg.series.forEach((s, si) => {
+          const gid = `${container.id}_g_${si}`;
+          defsSVG += `<linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${s.color}" stop-opacity="0.28"/><stop offset="100%" stop-color="${s.color}" stop-opacity="0.01"/></linearGradient>`;
+          const coords = points.map((p, i) => `${xAt(i).toFixed(1)},${yAt(p[s.key]).toFixed(1)}`);
+          if (points.length === 1) {
+            pathsSVG += `<circle cx="${xAt(0).toFixed(1)}" cy="${yAt(points[0][s.key]).toFixed(1)}" r="3.5" fill="${s.color}" />`;
+          } else {
+            const lineD = 'M' + coords.join(' L');
+            const areaD = `${lineD} L${xAt(points.length - 1).toFixed(1)},${(padT + plotH).toFixed(1)} L${xAt(0).toFixed(1)},${(padT + plotH).toFixed(1)} Z`;
+            pathsSVG += `<path d="${areaD}" fill="url(#${gid})" />`;
+            pathsSVG += `<path d="${lineD}" fill="none" stroke="${s.color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" />`;
+          }
+        });
+
+        container.innerHTML = `
+          <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
+            <defs>${defsSVG}</defs>
+            ${gridSVG}
+            ${pathsSVG}
+            <line class="hover-line" x1="0" y1="${padT}" x2="0" y2="${padT + plotH}" stroke="rgba(255,255,255,0.35)" stroke-dasharray="3,3" stroke-width="1" style="display:none" />
+          </svg>
+          <div class="chart-tip"></div>
+        `;
+
+        const svg = container.querySelector('svg');
+        const hoverLine = container.querySelector('.hover-line');
+        const tip = container.querySelector('.chart-tip');
+
+        svg.addEventListener('mousemove', (ev) => {
+          const rect = svg.getBoundingClientRect();
+          const relX = ((ev.clientX - rect.left) / rect.width) * W;
+          const ratio = Math.max(0, Math.min(1, (relX - padL) / plotW));
+          const idx = Math.round(ratio * (points.length - 1));
+          const pt = points[idx];
+          const sx = xAt(idx);
+          hoverLine.setAttribute('x1', sx.toFixed(1));
+          hoverLine.setAttribute('x2', sx.toFixed(1));
+          hoverLine.style.display = 'block';
+
+          const lines = cfg.series.map((s) =>
+            `<div><i class="legend-dot" style="background:${s.color}"></i>${esc(s.label)}：<strong>${Number(pt[s.key] || 0).toFixed(cfg.fixedMax ? 1 : 2)}${cfg.unit}</strong></div>`,
+          ).join('');
+          tip.innerHTML = `<div style="color:#9ca3af;margin-bottom:3px">${fmtTime(pt.ts)}</div>${lines}`;
+          tip.style.display = 'block';
+
+          const tipX = (sx / W) * rect.width;
+          const placeLeft = tipX > rect.width * 0.62;
+          tip.style.left = placeLeft ? Math.max(4, tipX - tip.offsetWidth - 10) + 'px' : Math.min(rect.width - tip.offsetWidth - 4, tipX + 10) + 'px';
+          tip.style.top = '8px';
+        });
+        svg.addEventListener('mouseleave', () => {
+          hoverLine.style.display = 'none';
+          tip.style.display = 'none';
+        });
+      }
+
+      $('monRangeGroup').addEventListener('click', (e) => {
+        const btn = e.target.closest('button[data-range]');
+        if (!btn) return;
+        state.monRange = btn.dataset.range;
+        $('monRangeGroup').querySelectorAll('.range-btn').forEach((b) => b.classList.toggle('active', b === btn));
+        loadMonitor();
       });
 
       // Boot
