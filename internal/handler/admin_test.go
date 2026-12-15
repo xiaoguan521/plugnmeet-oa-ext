@@ -456,3 +456,185 @@ func TestAdminMonitorEndpoints(t *testing.T) {
 		t.Fatalf("monitor history unexpected: %d %s", hiRec.Code, hiRec.Body.String())
 	}
 }
+
+func TestAdminPastRoomsStats(t *testing.T) {
+	mux, fp, _, h := newTestAdminMux(true, "pass123")
+	// Fixed time: 2026-12-15 15:00:00 CST (Tuesday)
+	fixedNow := time.Date(2026, 12, 15, 15, 0, 0, 0, cstLocation)
+	h.now = func() time.Time { return fixedNow }
+
+	makeAnalytics := func(users ...pnm.AnalyticsUserInfo) []byte {
+		b, _ := json.Marshal(pnm.AnalyticsResult{
+			Room:  &pnm.AnalyticsRoomInfo{RoomTotalUsers: pnm.FlexInt64(len(users))},
+			Users: users,
+		})
+		return b
+	}
+
+	fp.artifactFiles = map[string][]byte{
+		"art-t1": makeAnalytics(
+			pnm.AnalyticsUserInfo{UserID: "u1", ExUserID: "emp_A", Name: "张三", IsAdmin: true},
+			pnm.AnalyticsUserInfo{UserID: "u2", ExUserID: "emp_B", Name: "李四"},
+			pnm.AnalyticsUserInfo{UserID: "RECORDER_BOT", Name: "Recorder"},
+		),
+		"art-t2": makeAnalytics(
+			pnm.AnalyticsUserInfo{UserID: "u2b", ExUserID: "emp_B", Name: "李四", IsAdmin: true},
+			pnm.AnalyticsUserInfo{UserID: "u3", ExUserID: "emp_C", Name: "王五"},
+		),
+		"art-ops": makeAnalytics(
+			pnm.AnalyticsUserInfo{UserID: "ops_1", ExUserID: "ops_admin", Name: "运维"},
+		),
+		"art-mon": makeAnalytics(
+			pnm.AnalyticsUserInfo{UserID: "u1m", ExUserID: "emp_A", Name: "张三", IsAdmin: true},
+		),
+		"art-nov": makeAnalytics(
+			pnm.AnalyticsUserInfo{UserID: "u5", ExUserID: "emp_E", Name: "赵六", IsAdmin: true},
+		),
+	}
+
+	// Descending order as returned by plugNmeet-server.
+	fp.pastRoomsRes = &pnm.FetchPastRoomsResult{
+		TotalRooms: 7,
+		From:       0,
+		Limit:      100,
+		RoomsList: []pnm.PastRoomInfo{
+			{
+				RoomID:          "running-1",
+				RoomSID:         "sid-run",
+				RoomTitle:       "仍在开会",
+				Created:         "2026-12-15T14:30:00+08:00",
+				Ended:           "0001-01-01T00:00:00Z",
+				AnalyticsFileID: "",
+			},
+			{
+				RoomID:          "ops-1215-test",
+				RoomSID:         "sid-ops",
+				RoomTitle:       "运维测试会议",
+				Created:         "2026-12-15T11:00:00+08:00",
+				Ended:           "2026-12-15T11:10:00+08:00",
+				AnalyticsFileID: "art-ops",
+			},
+			{
+				RoomID:          "m-today-2",
+				RoomSID:         "sid-t2",
+				RoomTitle:       "今日会议2",
+				Created:         "2026-12-15T10:00:00+08:00",
+				Ended:           "2026-12-15T10:30:00+08:00",
+				AnalyticsFileID: "art-t2",
+			},
+			{
+				RoomID:          "m-today-1",
+				RoomSID:         "sid-t1",
+				RoomTitle:       "今日会议1",
+				Created:         "2026-12-15T09:00:00+08:00",
+				Ended:           "2026-12-15T09:20:00+08:00",
+				AnalyticsFileID: "art-t1",
+			},
+			{
+				RoomID:          "m-mon",
+				RoomSID:         "sid-mon",
+				RoomTitle:       "周一例会",
+				Created:         "2026-12-14T09:00:00+08:00",
+				Ended:           "2026-12-14T10:00:00+08:00",
+				AnalyticsFileID: "art-mon",
+			},
+			{
+				RoomID:             "m-dec-early",
+				RoomSID:            "sid-dec",
+				RoomTitle:          "月初无分析文件会议",
+				Created:            "2026-12-03T14:00:00+08:00",
+				Ended:              "2026-12-03T14:15:00+08:00",
+				JoinedParticipants: 2,
+			},
+			{
+				RoomID:          "m-nov",
+				RoomSID:         "sid-nov",
+				RoomTitle:       "上月会议",
+				Created:         "2026-11-20T10:00:00+08:00",
+				Ended:           "2026-11-20T10:30:00+08:00",
+				AnalyticsFileID: "art-nov",
+			},
+		},
+	}
+
+	loginReq := httptest.NewRequest(http.MethodPost, "/ext/admin/api/login", strings.NewReader(`{"username":"opsadmin","password":"pass123"}`))
+	loginRec := httptest.NewRecorder()
+	mux.ServeHTTP(loginRec, loginReq)
+	if loginRec.Code != http.StatusOK {
+		t.Fatalf("login failed: %d", loginRec.Code)
+	}
+	cookie := loginRec.Result().Cookies()[0]
+
+	fetchStats := func(query string) adminPastStatsResponse {
+		req := httptest.NewRequest(http.MethodGet, "/ext/admin/api/rooms/past/stats?"+query, nil)
+		req.AddCookie(cookie)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("stats %s failed: %d %s", query, rec.Code, rec.Body.String())
+		}
+		var body struct {
+			Status bool                   `json:"status"`
+			Data   adminPastStatsResponse `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || !body.Status {
+			t.Fatalf("decode stats %s failed: %v %s", query, err, rec.Body.String())
+		}
+		return body.Data
+	}
+
+	// 1. Day view including ops rooms
+	dayAll := fetchStats("granularity=day&exclude_ops=0")
+	if len(dayAll.Buckets) != pastStatsDayBuckets {
+		t.Fatalf("expected %d day buckets, got %d", pastStatsDayBuckets, len(dayAll.Buckets))
+	}
+	// Today: m-today-1 (2) + m-today-2 (2) + ops-1215-test (1) = 3 meetings, 5 visits, 4 unique (A, B, C, ops_admin)
+	if dayAll.Summary.Today.MeetingCount != 3 || dayAll.Summary.Today.ParticipantVisits != 5 || dayAll.Summary.Today.UniqueUsers != 4 {
+		t.Fatalf("unexpected today summary (include ops): %+v", dayAll.Summary.Today)
+	}
+	// Week (Mon 12-14 + Tue 12-15): + m-mon (A) -> 4 meetings, 6 visits, 4 unique (A already counted)
+	if dayAll.Summary.Week.MeetingCount != 4 || dayAll.Summary.Week.ParticipantVisits != 6 || dayAll.Summary.Week.UniqueUsers != 4 {
+		t.Fatalf("unexpected week summary: %+v", dayAll.Summary.Week)
+	}
+	// Month (Dec): + m-dec-early (fallback 2 visits, 0 known user IDs) -> 5 meetings, 8 visits, 4 unique
+	if dayAll.Summary.Month.MeetingCount != 5 || dayAll.Summary.Month.ParticipantVisits != 8 || dayAll.Summary.Month.UniqueUsers != 4 {
+		t.Fatalf("unexpected month summary: %+v", dayAll.Summary.Month)
+	}
+	// Window (last 30 days: 11-16 ~ 12-15): includes m-nov (E) -> 6 meetings, 9 visits, 5 unique
+	if dayAll.Summary.Window.MeetingCount != 6 || dayAll.Summary.Window.ParticipantVisits != 9 || dayAll.Summary.Window.UniqueUsers != 5 {
+		t.Fatalf("unexpected 30d window summary: %+v", dayAll.Summary.Window)
+	}
+
+	// 2. Day view excluding ops rooms
+	dayNoOps := fetchStats("granularity=day&exclude_ops=1")
+	if dayNoOps.Summary.Today.MeetingCount != 2 || dayNoOps.Summary.Today.ParticipantVisits != 4 || dayNoOps.Summary.Today.UniqueUsers != 3 {
+		t.Fatalf("unexpected today summary (exclude ops): %+v", dayNoOps.Summary.Today)
+	}
+	if dayNoOps.Summary.Today.TotalDurationSec != (20+30)*60 {
+		t.Fatalf("expected today duration 3000s, got %d", dayNoOps.Summary.Today.TotalDurationSec)
+	}
+
+	// 3. Week view (12 buckets)
+	weekStats := fetchStats("granularity=week&exclude_ops=1")
+	if len(weekStats.Buckets) != pastStatsWeekBuckets {
+		t.Fatalf("expected %d week buckets, got %d", pastStatsWeekBuckets, len(weekStats.Buckets))
+	}
+	lastWeekBucket := weekStats.Buckets[len(weekStats.Buckets)-1]
+	if lastWeekBucket.Key != "2026-12-14" || lastWeekBucket.MeetingCount != 3 || lastWeekBucket.ParticipantVisits != 5 || lastWeekBucket.UniqueUsers != 3 {
+		t.Fatalf("unexpected current week bucket: %+v", lastWeekBucket)
+	}
+
+	// 4. Month view (12 buckets)
+	monthStats := fetchStats("granularity=month&exclude_ops=1")
+	if len(monthStats.Buckets) != pastStatsMonthBuckets {
+		t.Fatalf("expected %d month buckets, got %d", pastStatsMonthBuckets, len(monthStats.Buckets))
+	}
+	novBucket := monthStats.Buckets[len(monthStats.Buckets)-2]
+	decBucket := monthStats.Buckets[len(monthStats.Buckets)-1]
+	if novBucket.Key != "2026-11" || novBucket.MeetingCount != 1 || novBucket.UniqueUsers != 1 {
+		t.Fatalf("unexpected Nov bucket: %+v", novBucket)
+	}
+	if decBucket.Key != "2026-12" || decBucket.MeetingCount != 4 || decBucket.ParticipantVisits != 7 {
+		t.Fatalf("unexpected Dec bucket: %+v", decBucket)
+	}
+}

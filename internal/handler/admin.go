@@ -24,13 +24,18 @@ import (
 	"plugnmeet-oa-ext/internal/monitor"
 	"plugnmeet-oa-ext/internal/pnm"
 	"plugnmeet-oa-ext/internal/store"
+
+	"github.com/redis/go-redis/v9"
 )
 
 const (
-	adminSessionCookieName = "pnm_admin_session"
-	adminMaxLoginFailures  = 5
-	adminLockoutWindow     = 5 * time.Minute
-	adminMaxAnalyticsCache = 2000
+	adminSessionCookieName     = "pnm_admin_session"
+	adminMaxLoginFailures      = 5
+	adminLockoutWindow         = 5 * time.Minute
+	adminMaxAnalyticsCache     = 2000
+	adminAnalyticsRedisPrefix  = "oa_ext:analytics:v1:"
+	adminAnalyticsRedisTTL     = 30 * 24 * time.Hour
+	adminPastStatsCacheTTL     = 30 * time.Second
 )
 
 type AdminHandler struct {
@@ -46,12 +51,15 @@ type AdminHandler struct {
 
 	analyticsMu    sync.RWMutex
 	analyticsCache map[string]*pastRoomAnalytics
+
+	pastStatsMu    sync.Mutex
+	pastStatsCache map[string]*pastStatsCacheEntry
 }
 
 type pastRoomAnalytics struct {
-	PeakParticipants  int64
-	TotalParticipants int64
-	Participants      []adminParticipantItem
+	PeakParticipants  int64                  `json:"peak_participants"`
+	TotalParticipants int64                  `json:"total_participants"`
+	Participants      []adminParticipantItem `json:"participants,omitempty"`
 }
 
 type loginAttempt struct {
@@ -77,6 +85,7 @@ func NewAdminHandler(cfg *config.Config, pnmClient pnm.Client, roomStore store.R
 		signKey:        sum[:],
 		loginFail:      make(map[string]*loginAttempt),
 		analyticsCache: make(map[string]*pastRoomAnalytics),
+		pastStatsCache: make(map[string]*pastStatsCacheEntry),
 	}
 }
 
@@ -96,6 +105,7 @@ func (h *AdminHandler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/ext/admin/api/rooms/broadcast", h.requireAuth(h.handleBroadcast))
 	mux.HandleFunc("/ext/admin/api/rooms/quick-create", h.requireAuth(h.handleQuickCreate))
 	mux.HandleFunc("/ext/admin/api/rooms/past", h.requireAuth(h.handlePastRooms))
+	mux.HandleFunc("/ext/admin/api/rooms/past/stats", h.requireAuth(h.handlePastRoomsStats))
 	mux.HandleFunc("/ext/admin/api/recordings", h.requireAuth(h.handleRecordings))
 	mux.HandleFunc("/ext/admin/api/recordings/download-url", h.requireAuth(h.handleRecordingDownloadURL))
 	mux.HandleFunc("/ext/admin/api/recordings/delete", h.requireAuth(h.handleDeleteRecordings))
@@ -768,6 +778,16 @@ func computePeakParticipants(users []pnm.AnalyticsUserInfo, roomEndedSec int64) 
 	return peak
 }
 
+func (h *AdminHandler) redisClient() *redis.Client {
+	if h.store == nil {
+		return nil
+	}
+	if provider, ok := h.store.(interface{ Client() *redis.Client }); ok {
+		return provider.Client()
+	}
+	return nil
+}
+
 func (h *AdminHandler) fetchPastRoomAnalytics(ctx context.Context, artifactID string) (*pastRoomAnalytics, error) {
 	if artifactID == "" {
 		return nil, nil
@@ -777,6 +797,17 @@ func (h *AdminHandler) fetchPastRoomAnalytics(ctx context.Context, artifactID st
 	h.analyticsMu.RUnlock()
 	if ok {
 		return cached, nil
+	}
+
+	if rc := h.redisClient(); rc != nil {
+		if raw, err := rc.Get(ctx, adminAnalyticsRedisPrefix+artifactID).Bytes(); err == nil && len(raw) > 0 {
+			var fromRedis pastRoomAnalytics
+			if uErr := json.Unmarshal(raw, &fromRedis); uErr == nil {
+				entry := &fromRedis
+				h.storeAnalyticsMemCache(artifactID, entry)
+				return entry, nil
+			}
+		}
 	}
 
 	token, err := h.pnm.GetArtifactDownloadToken(ctx, artifactID)
@@ -833,14 +864,23 @@ func (h *AdminHandler) fetchPastRoomAnalytics(ctx context.Context, artifactID st
 		Participants:      participants,
 	}
 
+	h.storeAnalyticsMemCache(artifactID, entry)
+	if rc := h.redisClient(); rc != nil {
+		if data, mErr := json.Marshal(entry); mErr == nil {
+			_ = rc.Set(ctx, adminAnalyticsRedisPrefix+artifactID, data, adminAnalyticsRedisTTL).Err()
+		}
+	}
+
+	return entry, nil
+}
+
+func (h *AdminHandler) storeAnalyticsMemCache(artifactID string, entry *pastRoomAnalytics) {
 	h.analyticsMu.Lock()
 	if len(h.analyticsCache) >= adminMaxAnalyticsCache {
 		h.analyticsCache = make(map[string]*pastRoomAnalytics, 64)
 	}
 	h.analyticsCache[artifactID] = entry
 	h.analyticsMu.Unlock()
-
-	return entry, nil
 }
 
 func (h *AdminHandler) handlePastRooms(w http.ResponseWriter, r *http.Request, _ string) {

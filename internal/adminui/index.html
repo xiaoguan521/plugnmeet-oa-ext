@@ -267,6 +267,26 @@
     .pill-warn { background: rgba(245, 158, 11, 0.16); color: #fcd34d; border: 1px solid rgba(245, 158, 11, 0.35); }
     .pill-err { background: rgba(245, 74, 69, 0.18); color: #fca5a5; border: 1px solid rgba(245, 74, 69, 0.4); }
     .row-alert td { background: rgba(245, 74, 69, 0.06); }
+
+    /* Past Rooms Stats */
+    .past-stat-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; padding: 14px 16px 0; }
+    @media (max-width: 820px) { .past-stat-cards { grid-template-columns: 1fr; } }
+    .past-stat-card {
+      background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px;
+    }
+    .past-stat-hd { display: flex; justify-content: space-between; align-items: baseline; font-size: 12.5px; color: var(--muted); }
+    .past-stat-main { display: flex; align-items: baseline; gap: 14px; margin-top: 6px; flex-wrap: wrap; }
+    .past-stat-num { font-size: 24px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.15; }
+    .past-stat-unit { font-size: 12px; font-weight: 500; color: var(--muted); margin-left: 3px; }
+    .past-stat-sub { font-size: 12px; color: var(--muted); margin-top: 6px; display: flex; gap: 12px; flex-wrap: wrap; }
+    .past-chart-wrap { padding: 14px 16px 14px; }
+    .past-chart-box {
+      background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px;
+      position: relative;
+    }
+    .past-chart-svg { position: relative; width: 100%; height: 210px; }
+    .past-chart-svg svg { width: 100%; height: 100%; display: block; overflow: visible; }
+    .past-detail-wrap { border-top: 1px solid var(--border); }
   </style>
 </head>
 <body>
@@ -409,34 +429,138 @@
       </section>
 
       <!-- Tab 3: Past Rooms -->
-      <section id="tab-past" class="panel hidden">
-        <div class="toolbar">
-          <div class="toolbar-left">
-            <input id="pastRoomFilter" class="input search-input" type="text" placeholder="按会议号精确筛选" />
-            <button id="pastSearchBtn" class="btn btn-sm btn-primary" type="button">查询</button>
-            <button id="pastResetBtn" class="btn btn-sm" type="button">重置</button>
+      <section id="tab-past" class="mon-section hidden">
+        <!-- Meeting Usage Statistics -->
+        <div class="panel">
+          <div class="toolbar">
+            <div class="toolbar-left">
+              <span style="font-weight:600;font-size:14px">会议使用统计</span>
+              <div class="range-group" id="pastStatsGranGroup">
+                <button class="range-btn active" data-gran="day" type="button">按日 (近30天)</button>
+                <button class="range-btn" data-gran="week" type="button">按周 (近12周)</button>
+                <button class="range-btn" data-gran="month" type="button">按月 (近12个月)</button>
+              </div>
+              <label class="toggle-auto" style="font-size:12.5px">
+                <input id="pastStatsExcludeOps" type="checkbox" />
+                <span>排除运维测试会 (ops-*)</span>
+              </label>
+            </div>
+            <div class="toolbar-right">
+              <span id="pastStatsMeta" class="muted"></span>
+              <button id="pastStatsToggleDetailBtn" class="btn btn-sm" type="button">周期明细表 ▼</button>
+            </div>
+          </div>
+
+          <div class="past-stat-cards">
+            <div class="past-stat-card">
+              <div class="past-stat-hd">
+                <span>今日（00:00 至今）</span>
+                <span id="psTodayDur" class="mono">-</span>
+              </div>
+              <div class="past-stat-main">
+                <div><span id="psTodayMeetings" class="past-stat-num blue">-</span><span class="past-stat-unit">场会</span></div>
+                <div><span id="psTodayVisits" class="past-stat-num green">-</span><span class="past-stat-unit">人次</span></div>
+              </div>
+              <div class="past-stat-sub">
+                <span id="psTodayUnique">去重使用人数: -</span>
+                <span id="psTodayPeak">单场最高峰值: -</span>
+              </div>
+            </div>
+            <div class="past-stat-card">
+              <div class="past-stat-hd">
+                <span>本周（周一至今）</span>
+                <span id="psWeekDur" class="mono">-</span>
+              </div>
+              <div class="past-stat-main">
+                <div><span id="psWeekMeetings" class="past-stat-num blue">-</span><span class="past-stat-unit">场会</span></div>
+                <div><span id="psWeekVisits" class="past-stat-num green">-</span><span class="past-stat-unit">人次</span></div>
+              </div>
+              <div class="past-stat-sub">
+                <span id="psWeekUnique">去重使用人数: -</span>
+                <span id="psWeekPeak">单场最高峰值: -</span>
+              </div>
+            </div>
+            <div class="past-stat-card">
+              <div class="past-stat-hd">
+                <span>本月（1 日至今）</span>
+                <span id="psMonthDur" class="mono">-</span>
+              </div>
+              <div class="past-stat-main">
+                <div><span id="psMonthMeetings" class="past-stat-num blue">-</span><span class="past-stat-unit">场会</span></div>
+                <div><span id="psMonthVisits" class="past-stat-num green">-</span><span class="past-stat-unit">人次</span></div>
+              </div>
+              <div class="past-stat-sub">
+                <span id="psMonthUnique">去重使用人数: -</span>
+                <span id="psMonthPeak">单场最高峰值: -</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="past-chart-wrap">
+            <div class="past-chart-box">
+              <div class="chart-hd">
+                <div class="chart-title">
+                  <span id="pastStatsChartTitle">近 30 天开会场次与使用人数趋势</span>
+                  <span class="chart-legend">
+                    <span><i class="legend-dot" style="background:#3b82f6;border-radius:2px"></i>开会场次（左轴）</span>
+                    <span><i class="legend-dot" style="background:#28c76f"></i>参会人次（右轴）</span>
+                  </span>
+                </div>
+                <div id="pastStatsWindowMeta" class="chart-meta">-</div>
+              </div>
+              <div id="pastStatsChart" class="past-chart-svg"></div>
+            </div>
+          </div>
+
+          <div id="pastStatsDetailWrap" class="past-detail-wrap hidden">
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>日期 / 周期</th>
+                    <th>开会场次</th>
+                    <th>参会人次</th>
+                    <th>去重使用人数</th>
+                    <th>单场最高峰值</th>
+                    <th>会议总时长</th>
+                  </tr>
+                </thead>
+                <tbody id="pastStatsDetailBody"></tbody>
+              </table>
+            </div>
           </div>
         </div>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>会议号</th>
-                <th>会议主题</th>
-                <th>开始时间</th>
-                <th>结束时间 / 时长</th>
-                <th>最高峰人数</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody id="pastBody"></tbody>
-          </table>
-        </div>
-        <div class="pager">
-          <span id="pastPagerInfo">共 0 条</span>
-          <div class="actions">
-            <button id="pastPrevBtn" class="btn btn-sm" type="button">上一页</button>
-            <button id="pastNextBtn" class="btn btn-sm" type="button">下一页</button>
+
+        <!-- Past Rooms Table -->
+        <div class="panel">
+          <div class="toolbar">
+            <div class="toolbar-left">
+              <input id="pastRoomFilter" class="input search-input" type="text" placeholder="按会议号精确筛选" />
+              <button id="pastSearchBtn" class="btn btn-sm btn-primary" type="button">查询</button>
+              <button id="pastResetBtn" class="btn btn-sm" type="button">重置</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>会议号</th>
+                  <th>会议主题</th>
+                  <th>开始时间</th>
+                  <th>结束时间 / 时长</th>
+                  <th>最高峰人数</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody id="pastBody"></tbody>
+            </table>
+          </div>
+          <div class="pager">
+            <span id="pastPagerInfo">共 0 条</span>
+            <div class="actions">
+              <button id="pastPrevBtn" class="btn btn-sm" type="button">上一页</button>
+              <button id="pastNextBtn" class="btn btn-sm" type="button">下一页</button>
+            </div>
           </div>
         </div>
       </section>
@@ -598,6 +722,10 @@
         pastTotal: 0,
         pastRooms: [],
         expandedPastRooms: new Set(),
+        pastStatsGran: 'day',
+        pastStatsExcludeOps: false,
+        pastStatsDetailOpen: false,
+        pastStatsData: null,
         monRange: '1h',
         serverOffsetSec: 0,
         timer: null,
@@ -857,7 +985,7 @@
         ['active', 'recordings', 'past', 'monitor'].forEach((t) => $('tab-' + t).classList.toggle('hidden', t !== tab));
         if (tab === 'active') loadActiveRooms();
         if (tab === 'recordings') loadRecordings();
-        if (tab === 'past') loadPastRooms();
+        if (tab === 'past') { loadPastRooms(); loadPastStats(); }
         if (tab === 'monitor') loadMonitor();
       }
 
@@ -865,7 +993,7 @@
         loadActiveRooms();
         loadRecordingsSummary();
         if (state.tab === 'recordings') loadRecordings();
-        if (state.tab === 'past') loadPastRooms();
+        if (state.tab === 'past') { loadPastRooms(); loadPastStats(true); }
         if (state.tab === 'monitor') loadMonitor();
       }
 
@@ -1509,6 +1637,229 @@
           state.pastFrom += state.pastLimit;
           loadPastRooms();
         }
+      });
+
+      // ===== Past Rooms Statistics =====
+      async function loadPastStats(forceRefresh = false) {
+        const qs = new URLSearchParams({
+          granularity: state.pastStatsGran,
+          exclude_ops: state.pastStatsExcludeOps ? '1' : '0',
+        });
+        if (forceRefresh) qs.set('refresh', '1');
+        $('pastStatsMeta').textContent = '统计计算中...';
+        try {
+          const res = await api('/rooms/past/stats?' + qs.toString());
+          state.pastStatsData = res.data;
+          renderPastStats(res.data);
+        } catch (err) {
+          $('pastStatsMeta').textContent = '统计加载失败';
+          toast(err.message, 'err');
+        }
+      }
+
+      function renderPastStatsPeriodCard(prefix, p) {
+        const d = p || {};
+        $(prefix + 'Meetings').textContent = Number(d.meeting_count || 0);
+        $(prefix + 'Visits').textContent = Number(d.participant_visits || 0);
+        $(prefix + 'Unique').textContent = `去重使用人数: ${Number(d.unique_users || 0)} 人`;
+        $(prefix + 'Peak').textContent = `单场最高峰值: ${Number(d.max_peak || 0)} 人`;
+        $(prefix + 'Dur').textContent = Number(d.total_duration_sec || 0) > 0 ? '总时长 ' + fmtSeconds(d.total_duration_sec) : '总时长 0秒';
+      }
+
+      function renderPastStats(data) {
+        if (!data) return;
+        const sum = data.summary || {};
+        renderPastStatsPeriodCard('psToday', sum.today);
+        renderPastStatsPeriodCard('psWeek', sum.week);
+        renderPastStatsPeriodCard('psMonth', sum.month);
+
+        const granTitleMap = {
+          day: '近 30 天开会场次与使用人数趋势',
+          week: '近 12 周开会场次与使用人数趋势',
+          month: '近 12 个月开会场次与使用人数趋势',
+        };
+        $('pastStatsChartTitle').textContent = granTitleMap[data.granularity] || granTitleMap.day;
+
+        const win = sum.window || {};
+        const durTxt = Number(win.total_duration_sec || 0) > 0 ? ` · 总时长 ${fmtSeconds(win.total_duration_sec)}` : '';
+        $('pastStatsWindowMeta').textContent =
+          `窗口合计：${win.meeting_count || 0} 场 · ${win.participant_visits || 0} 人次 · 去重 ${win.unique_users || 0} 人${durTxt}`;
+
+        const truncNote = data.truncated ? '（已达 5,000 场扫描上限）' : '';
+        $('pastStatsMeta').textContent = `更新于 ${fmtTime(data.generated_at)}${truncNote}`;
+
+        const buckets = data.buckets || [];
+        renderPastStatsChart($('pastStatsChart'), buckets);
+        renderPastStatsDetail(buckets);
+      }
+
+      function renderPastStatsChart(container, buckets) {
+        if (!container) return;
+        if (!buckets || buckets.length === 0) {
+          container.innerHTML = '<div class="muted" style="height:100%;display:flex;align-items:center;justify-content:center">暂无历史会议统计数据</div>';
+          return;
+        }
+        const W = 980, H = 205;
+        const padL = 42, padR = 44, padT = 14, padB = 26;
+        const plotW = W - padL - padR;
+        const plotH = H - padT - padB;
+
+        let maxMeetings = 0;
+        let maxVisits = 0;
+        for (const b of buckets) {
+          if (Number(b.meeting_count || 0) > maxMeetings) maxMeetings = Number(b.meeting_count || 0);
+          if (Number(b.participant_visits || 0) > maxVisits) maxVisits = Number(b.participant_visits || 0);
+        }
+        const niceCeil = (v) => {
+          if (v <= 4) return 4;
+          const step = Math.ceil(v / 4);
+          return step * 4;
+        };
+        const yMaxLeft = niceCeil(maxMeetings);
+        const yMaxRight = niceCeil(maxVisits);
+
+        const n = buckets.length;
+        const slotW = plotW / n;
+        const barW = Math.max(4, Math.min(28, slotW * 0.56));
+        const xCenter = (i) => padL + slotW * (i + 0.5);
+        const yLeft = (v) => padT + plotH - (Math.max(0, Number(v || 0)) / yMaxLeft) * plotH;
+        const yRight = (v) => padT + plotH - (Math.max(0, Number(v || 0)) / yMaxRight) * plotH;
+
+        let gridSVG = '';
+        for (let g = 0; g <= 4; g++) {
+          const y = padT + (plotH * g) / 4;
+          const lv = Math.round((yMaxLeft * (4 - g)) / 4);
+          const rv = Math.round((yMaxRight * (4 - g)) / 4);
+          gridSVG += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="rgba(255,255,255,0.07)" stroke-width="1" />`;
+          gridSVG += `<text x="${padL - 8}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" fill="#93c5fd" font-size="10.5">${lv}</text>`;
+          gridSVG += `<text x="${W - padR + 8}" y="${(y + 3.5).toFixed(1)}" text-anchor="start" fill="#86efac" font-size="10.5">${rv}</text>`;
+        }
+
+        const labelStep = n > 16 ? 5 : (n > 12 ? 2 : 1);
+        for (let i = 0; i < n; i++) {
+          if (i % labelStep !== 0 && i !== n - 1) continue;
+          const x = xCenter(i);
+          gridSVG += `<text x="${x.toFixed(1)}" y="${H - 6}" text-anchor="middle" fill="#9ca3af" font-size="10.5">${esc(buckets[i].label)}</text>`;
+        }
+
+        let barsSVG = '';
+        let lineCoords = [];
+        let dotsSVG = '';
+        for (let i = 0; i < n; i++) {
+          const b = buckets[i];
+          const cx = xCenter(i);
+          const m = Number(b.meeting_count || 0);
+          const v = Number(b.participant_visits || 0);
+          const by = yLeft(m);
+          const bh = Math.max(0, padT + plotH - by);
+          if (bh > 0) {
+            barsSVG += `<rect x="${(cx - barW / 2).toFixed(1)}" y="${by.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="3" fill="#3b82f6" fill-opacity="0.72" />`;
+          } else {
+            barsSVG += `<rect x="${(cx - barW / 2).toFixed(1)}" y="${(padT + plotH - 1.5).toFixed(1)}" width="${barW.toFixed(1)}" height="1.5" fill="rgba(255,255,255,0.08)" />`;
+          }
+          const vy = yRight(v);
+          lineCoords.push(`${cx.toFixed(1)},${vy.toFixed(1)}`);
+          if (v > 0 || n <= 12) {
+            dotsSVG += `<circle cx="${cx.toFixed(1)}" cy="${vy.toFixed(1)}" r="3.2" fill="#28c76f" stroke="#16181f" stroke-width="1.4" />`;
+          }
+        }
+
+        const lineSVG = lineCoords.length > 1
+          ? `<polyline fill="none" stroke="#28c76f" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" points="${lineCoords.join(' ')}" />`
+          : '';
+
+        container.innerHTML = `
+          <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
+            ${gridSVG}
+            ${barsSVG}
+            ${lineSVG}
+            ${dotsSVG}
+            <line class="js-ps-vline" x1="0" y1="${padT}" x2="0" y2="${padT + plotH}" stroke="rgba(255,255,255,0.35)" stroke-dasharray="3,3" stroke-width="1" style="display:none" />
+            <rect class="js-ps-hit" x="${padL}" y="${padT}" width="${plotW}" height="${plotH}" fill="transparent" style="cursor:crosshair" />
+          </svg>
+          <div class="chart-tip"></div>
+        `;
+
+        const svg = container.querySelector('svg');
+        const hit = container.querySelector('.js-ps-hit');
+        const vline = container.querySelector('.js-ps-vline');
+        const tip = container.querySelector('.chart-tip');
+
+        hit.addEventListener('mousemove', (e) => {
+          const rect = svg.getBoundingClientRect();
+          const relX = ((e.clientX - rect.left) / rect.width) * W;
+          let idx = Math.floor((relX - padL) / slotW);
+          idx = Math.max(0, Math.min(n - 1, idx));
+          const b = buckets[idx];
+          const cx = xCenter(idx);
+          vline.setAttribute('x1', cx.toFixed(1));
+          vline.setAttribute('x2', cx.toFixed(1));
+          vline.style.display = '';
+
+          const durText = Number(b.total_duration_sec || 0) > 0 ? fmtSeconds(b.total_duration_sec) : '0秒';
+          tip.innerHTML = `
+            <div style="color:#9ca3af;margin-bottom:4px;font-weight:600">${esc(b.range_label || b.label)}</div>
+            <div><span class="legend-dot" style="background:#3b82f6;border-radius:2px"></span>开会场次：<strong>${b.meeting_count}</strong> 场</div>
+            <div><span class="legend-dot" style="background:#28c76f"></span>参会人次：<strong>${b.participant_visits}</strong> 人次</div>
+            <div style="color:#d1d5db;margin-top:2px">去重人数：<strong>${b.unique_users}</strong> 人 · 单场峰值：${b.max_peak} 人</div>
+            <div style="color:#9ca3af;margin-top:2px">总会议时长：${esc(durText)}</div>
+          `;
+          tip.style.display = 'block';
+          const px = (cx / W) * container.clientWidth;
+          const tipW = tip.offsetWidth || 180;
+          const left = px + 14 + tipW > container.clientWidth ? Math.max(4, px - tipW - 14) : px + 14;
+          tip.style.left = left + 'px';
+          tip.style.top = '10px';
+        });
+        hit.addEventListener('mouseleave', () => {
+          vline.style.display = 'none';
+          tip.style.display = 'none';
+        });
+      }
+
+      function renderPastStatsDetail(buckets) {
+        const nonEmpty = (buckets || []).filter((b) => Number(b.meeting_count || 0) > 0).slice().reverse();
+        const btn = $('pastStatsToggleDetailBtn');
+        btn.textContent = `周期明细表 (${nonEmpty.length}) ${state.pastStatsDetailOpen ? '▲' : '▼'}`;
+        $('pastStatsDetailWrap').classList.toggle('hidden', !state.pastStatsDetailOpen);
+
+        const tbody = $('pastStatsDetailBody');
+        if (nonEmpty.length === 0) {
+          tbody.innerHTML = '<tr><td colspan="6" class="empty">当前时间窗口内暂无已结束会议</td></tr>';
+          return;
+        }
+        tbody.innerHTML = nonEmpty.map((b) => `
+          <tr>
+            <td class="mono">${esc(b.range_label || b.key)}</td>
+            <td><strong>${Number(b.meeting_count || 0)}</strong> 场</td>
+            <td><span style="color:#86efac;font-weight:600">${Number(b.participant_visits || 0)}</span> 人次</td>
+            <td>${Number(b.unique_users || 0)} 人</td>
+            <td>${Number(b.max_peak || 0)} 人</td>
+            <td class="muted">${Number(b.total_duration_sec || 0) > 0 ? fmtSeconds(b.total_duration_sec) : '-'}</td>
+          </tr>
+        `).join('');
+      }
+
+      $('pastStatsGranGroup').addEventListener('click', (e) => {
+        const btn = e.target.closest('button[data-gran]');
+        if (!btn) return;
+        const g = btn.dataset.gran;
+        if (g === state.pastStatsGran) return;
+        state.pastStatsGran = g;
+        $('pastStatsGranGroup').querySelectorAll('.range-btn').forEach((b) => {
+          b.classList.toggle('active', b.dataset.gran === g);
+        });
+        loadPastStats();
+      });
+
+      $('pastStatsExcludeOps').addEventListener('change', (e) => {
+        state.pastStatsExcludeOps = Boolean(e.target.checked);
+        loadPastStats();
+      });
+
+      $('pastStatsToggleDetailBtn').addEventListener('click', () => {
+        state.pastStatsDetailOpen = !state.pastStatsDetailOpen;
+        renderPastStatsDetail((state.pastStatsData && state.pastStatsData.buckets) || []);
       });
 
       // ===== Server & Component Monitor =====
