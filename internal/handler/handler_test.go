@@ -962,3 +962,38 @@ func TestCreateMeeting_HostConflictRejoinAndVoluntaryLeave(t *testing.T) {
 		t.Fatalf("must not create orphan Redis meta for inactive room, got %+v", orphan)
 	}
 }
+
+func TestCreateMeetingHostClientType(t *testing.T) {
+	cfg := testConfig()
+	fp := &fakePNM{}
+	st := &memStore{}
+	mh := NewMeetingHandler(cfg, fp, st)
+
+	send := func(bodyStr string) *httptest.ResponseRecorder {
+		b := []byte(bodyStr)
+		req := httptest.NewRequest(http.MethodPost, "/ext/oa/meeting/create", bytes.NewReader(b))
+		req.Header.Set("API-KEY", cfg.PlugNmeet.APIKey)
+		req.Header.Set("HASH-SIGNATURE", auth.SignHMAC(cfg.PlugNmeet.Secret, b))
+		rec := httptest.NewRecorder()
+		mh.HandleCreateMeeting(rec, req)
+		return rec
+	}
+
+	// String "HYBRID_WEB" -> ClientTypeHybridWeb (1)
+	rec1 := send(`{"room_id":"oa-mtg-ct1","room_title":"移动端会1","host":{"user_id":"emp_1","name":"张三","client_type":"HYBRID_WEB"}}`)
+	if rec1.Code != http.StatusOK || len(fp.tokenReqs) != 1 || fp.tokenReqs[0].UserInfo.ClientType != pnm.ClientTypeHybridWeb {
+		t.Fatalf("expected HYBRID_WEB client_type=1, code=%d reqs=%+v", rec1.Code, fp.tokenReqs)
+	}
+
+	// Integer 1 -> ClientTypeHybridWeb (1)
+	rec2 := send(`{"room_id":"oa-mtg-ct2","room_title":"移动端会2","host":{"user_id":"emp_2","name":"李四","client_type":1}}`)
+	if rec2.Code != http.StatusOK || len(fp.tokenReqs) != 2 || fp.tokenReqs[1].UserInfo.ClientType != pnm.ClientTypeHybridWeb {
+		t.Fatalf("expected numeric client_type=1, code=%d reqs=%+v", rec2.Code, fp.tokenReqs)
+	}
+
+	// Invalid client_type -> 400
+	recBad := send(`{"room_id":"oa-mtg-ct3","room_title":"非法","host":{"user_id":"emp_3","name":"王五","client_type":"UNKNOWN"}}`)
+	if recBad.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid client_type, got %d: %s", recBad.Code, recBad.Body.String())
+	}
+}

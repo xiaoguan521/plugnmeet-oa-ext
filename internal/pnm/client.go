@@ -293,6 +293,11 @@ type createRoomAPIRes struct {
 	RoomInfo   *RoomInfo `json:"room_info"`
 }
 
+const (
+	ClientTypeWeb       int32 = 0
+	ClientTypeHybridWeb int32 = 1
+)
+
 type GetJoinTokenReq struct {
 	RoomID   string   `json:"room_id"`
 	UserInfo UserInfo `json:"user_info"`
@@ -302,6 +307,7 @@ type UserInfo struct {
 	Name         string        `json:"name"`
 	UserID       string        `json:"user_id"`
 	IsAdmin      bool          `json:"is_admin"`
+	ClientType   int32         `json:"client_type,omitempty"`
 	UserMetadata *UserMetadata `json:"user_metadata,omitempty"`
 }
 

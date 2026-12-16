@@ -59,11 +59,38 @@ type CreateMeetingReq struct {
 }
 
 type HostInfo struct {
-	UserID     string `json:"user_id"`
-	ExUserID   string `json:"ex_user_id,omitempty"`
-	Name       string `json:"name"`
-	ProfilePic string `json:"profile_pic,omitempty"`
-	HeadPhoto  string `json:"headphoto,omitempty"`
+	UserID     string          `json:"user_id"`
+	ExUserID   string          `json:"ex_user_id,omitempty"`
+	Name       string          `json:"name"`
+	ProfilePic string          `json:"profile_pic,omitempty"`
+	HeadPhoto  string          `json:"headphoto,omitempty"`
+	ClientType json.RawMessage `json:"client_type,omitempty"`
+}
+
+func parseClientType(raw json.RawMessage) (int32, error) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return pnm.ClientTypeWeb, nil
+	}
+	var num int32
+	if err := json.Unmarshal([]byte(trimmed), &num); err == nil {
+		if num == pnm.ClientTypeWeb || num == pnm.ClientTypeHybridWeb {
+			return num, nil
+		}
+		return 0, fmt.Errorf("host.client_type must be 0 (WEB) or 1 (HYBRID_WEB), got %d", num)
+	}
+	var s string
+	if err := json.Unmarshal([]byte(trimmed), &s); err == nil {
+		switch strings.ToUpper(strings.TrimSpace(s)) {
+		case "", "0", "WEB", "STANDARD_WEB":
+			return pnm.ClientTypeWeb, nil
+		case "1", "HYBRID_WEB", "HYBRID":
+			return pnm.ClientTypeHybridWeb, nil
+		default:
+			return 0, fmt.Errorf("host.client_type must be WEB or HYBRID_WEB, got %q", s)
+		}
+	}
+	return 0, fmt.Errorf("host.client_type has invalid format")
 }
 
 func (h *MeetingHandler) HandleCreateMeeting(w http.ResponseWriter, r *http.Request) {
@@ -246,12 +273,17 @@ func (h *MeetingHandler) mintHostJoinToken(ctx context.Context, roomID string, h
 	if hostProfilePic == "" {
 		hostProfilePic = strings.TrimSpace(host.HeadPhoto)
 	}
+	clientType, err := parseClientType(host.ClientType)
+	if err != nil {
+		return "", "", err
+	}
 	token, err := h.pnm.GetJoinToken(ctx, pnm.GetJoinTokenReq{
 		RoomID: roomID,
 		UserInfo: pnm.UserInfo{
-			Name:    host.Name,
-			UserID:  host.UserID,
-			IsAdmin: true,
+			Name:       host.Name,
+			UserID:     host.UserID,
+			IsAdmin:    true,
+			ClientType: clientType,
 			UserMetadata: &pnm.UserMetadata{
 				ExUserID:   exUserID,
 				ProfilePic: hostProfilePic,
@@ -418,6 +450,9 @@ func validateCreateReq(req *CreateMeetingReq, allowedHookHosts []string) error {
 	}
 	if req.Host.Name == "" {
 		return fmt.Errorf("host.name is required")
+	}
+	if _, err := parseClientType(req.Host.ClientType); err != nil {
+		return err
 	}
 	if strings.TrimSpace(req.InviteHookURL) != "" {
 		if err := oa.ValidateHookURL(req.InviteHookURL, allowedHookHosts); err != nil {
