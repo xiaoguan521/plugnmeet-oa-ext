@@ -68,6 +68,7 @@ type InviteeInfo struct {
 	UserID     string `json:"user_id"`
 	Name       string `json:"name"`
 	Department string `json:"department,omitempty"`
+	Avatar     string `json:"avatar,omitempty"`
 }
 
 type InviteHookPayload struct {

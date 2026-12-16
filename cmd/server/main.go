@@ -98,6 +98,7 @@ func main() {
 	})
 	mux.HandleFunc("/ext/oa/meeting/create", meetingHandler.HandleCreateMeeting)
 	mux.HandleFunc("/ext/client/org/tree", clientHandler.HandleOrgTree)
+	mux.HandleFunc("/ext/client/org/avatars", clientHandler.HandleOrgAvatars)
 	mux.HandleFunc("/ext/client/meeting/invite", clientHandler.HandleInvite)
 	mux.HandleFunc("/ext/client/meeting/share-info", clientHandler.HandleShareInfo)
 	mux.HandleFunc("/ext/client/meeting/public-info", clientHandler.HandlePublicMeetingInfo)

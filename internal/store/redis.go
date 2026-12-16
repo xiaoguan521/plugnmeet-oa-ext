@@ -85,3 +85,52 @@ func (s *RedisRoomStore) GetRoom(ctx context.Context, roomID string) (*RoomHookM
 	}
 	return &meta, nil
 }
+
+func (s *RedisRoomStore) avatarKey(scope, userID string) string {
+	if scope == "" {
+		scope = "default"
+	}
+	return s.keyPrefix + "avatar:" + scope + ":" + userID
+}
+
+// GetUserAvatars fetches cached user avatars from Redis.
+// Returned map only contains keys present in Redis (empty string means cached negative lookup).
+func (s *RedisRoomStore) GetUserAvatars(ctx context.Context, scope string, userIDs []string) (map[string]string, error) {
+	result := make(map[string]string)
+	if s == nil || s.client == nil || len(userIDs) == 0 {
+		return result, nil
+	}
+	keys := make([]string, len(userIDs))
+	for i, uid := range userIDs {
+		keys[i] = s.avatarKey(scope, uid)
+	}
+	vals, err := s.client.MGet(ctx, keys...).Result()
+	if err != nil {
+		return nil, err
+	}
+	for i, v := range vals {
+		if v == nil {
+			continue
+		}
+		if str, ok := v.(string); ok {
+			result[userIDs[i]] = str
+		}
+	}
+	return result, nil
+}
+
+// SetUserAvatars writes a batch of user avatars (including empty negative entries) to Redis.
+func (s *RedisRoomStore) SetUserAvatars(ctx context.Context, scope string, avatars map[string]string, ttl time.Duration) error {
+	if s == nil || s.client == nil || len(avatars) == 0 {
+		return nil
+	}
+	pipe := s.client.Pipeline()
+	for uid, avatar := range avatars {
+		if uid == "" {
+			continue
+		}
+		pipe.Set(ctx, s.avatarKey(scope, uid), avatar, ttl)
+	}
+	_, err := pipe.Exec(ctx)
+	return err
+}

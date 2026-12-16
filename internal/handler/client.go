@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,7 +20,19 @@ import (
 	"plugnmeet-oa-ext/internal/store"
 )
 
-const maxInviteesPerRequest = 200
+const (
+	maxInviteesPerRequest = 200
+	maxAvatarLookupUsers  = 100
+	avatarCacheTTL        = 24 * time.Hour
+	avatarNegativeTTL     = 15 * time.Minute
+	avatarLookupTimeout   = 8 * time.Second
+	avatarLookupMaxConc   = 4
+)
+
+type avatarCacheStore interface {
+	GetUserAvatars(ctx context.Context, scope string, userIDs []string) (map[string]string, error)
+	SetUserAvatars(ctx context.Context, scope string, avatars map[string]string, ttl time.Duration) error
+}
 
 type ClientHandler struct {
 	cfg         *config.Config
@@ -108,6 +121,8 @@ func (h *ClientHandler) HandleOrgTree(w http.ResponseWriter, r *http.Request) {
 	for i := range orgRes.Users {
 		orgRes.Users[i].InRoom = activeRoom.HasUser(orgRes.Users[i].UserID)
 	}
+
+	h.cacheOrgUserAvatars(r.Context(), h.avatarScope(roomJGBH), orgRes.Users)
 
 	effectiveJGBH := roomJGBH
 	if effectiveJGBH == "" && h.cfg.OA.OrgMode == "jby" {
@@ -334,9 +349,28 @@ func (h *ClientHandler) handleInviteJBYPush(
 		zxbmSource = "default"
 	}
 
+	cachedAvatars := map[string]string{}
+	if cache, ok := h.store.(avatarCacheStore); ok && len(toInvite) > 0 {
+		ids := make([]string, 0, len(toInvite))
+		for _, u := range toInvite {
+			if strings.TrimSpace(u.Avatar) == "" && strings.TrimSpace(u.UserID) != "" {
+				ids = append(ids, strings.TrimSpace(u.UserID))
+			}
+		}
+		if len(ids) > 0 {
+			if got, err := cache.GetUserAvatars(r.Context(), h.avatarScope(roomJGBH), ids); err == nil {
+				cachedAvatars = got
+			}
+		}
+	}
+
 	invitedIDs := make([]string, 0, len(toInvite))
 	failedIDs := make([]string, 0)
 	for _, u := range toInvite {
+		profilePic := strings.TrimSpace(u.Avatar)
+		if profilePic == "" {
+			profilePic = strings.TrimSpace(cachedAvatars[u.UserID])
+		}
 		token, err := h.pnm.GetJoinToken(r.Context(), pnm.GetJoinTokenReq{
 			RoomID: roomID,
 			UserInfo: pnm.UserInfo{
@@ -344,7 +378,8 @@ func (h *ClientHandler) handleInviteJBYPush(
 				UserID:  u.UserID,
 				IsAdmin: false,
 				UserMetadata: &pnm.UserMetadata{
-					ExUserID: u.UserID,
+					ExUserID:   u.UserID,
+					ProfilePic: profilePic,
 				},
 			},
 		})
@@ -407,5 +442,292 @@ func (h *ClientHandler) handleInviteJBYPush(
 			"failed":          failedIDs,
 			"already_in_room": alreadyInRoom,
 		},
+	})
+}
+
+type AvatarLookupUser struct {
+	UserID   string `json:"user_id"`
+	ExUserID string `json:"ex_user_id,omitempty"`
+	Name     string `json:"name"`
+}
+
+type AvatarLookupReq struct {
+	Users []AvatarLookupUser `json:"users"`
+}
+
+func (h *ClientHandler) avatarScope(roomJGBH string) string {
+	scope := strings.TrimSpace(roomJGBH)
+	if scope == "" && h.cfg.OA.OrgMode == "jby" {
+		scope = strings.TrimSpace(h.cfg.OA.JBY.JGBH)
+	}
+	if scope == "" {
+		return "default"
+	}
+	return scope
+}
+
+func (h *ClientHandler) cacheOrgUserAvatars(ctx context.Context, scope string, users []oa.OrgUser) {
+	cache, ok := h.store.(avatarCacheStore)
+	if !ok || len(users) == 0 {
+		return
+	}
+	toSet := make(map[string]string, len(users))
+	for _, u := range users {
+		uid := strings.TrimSpace(u.UserID)
+		avatar := strings.TrimSpace(u.Avatar)
+		if uid != "" && avatar != "" {
+			toSet[uid] = avatar
+		}
+	}
+	if len(toSet) > 0 {
+		_ = cache.SetUserAvatars(ctx, scope, toSet, avatarCacheTTL)
+	}
+}
+
+func isGuestOrSystemUserID(uid string) bool {
+	lower := strings.ToLower(strings.TrimSpace(uid))
+	return lower == "" ||
+		strings.HasPrefix(lower, "guest-") ||
+		strings.HasPrefix(lower, "guest_") ||
+		strings.HasPrefix(lower, "recorder") ||
+		strings.HasPrefix(lower, "pnm_")
+}
+
+// HandleOrgAvatars resolves OA avatars in batch for in-room participants whose
+// join token did not include profile_pic. Results are cached in Redis (24h hit / 15m miss)
+// so large meetings do not amplify queries against OA.
+func (h *ClientHandler) HandleOrgAvatars(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"status": false, "msg": "method not allowed"})
+		return
+	}
+
+	claims, err := h.verifyClientJWT(r)
+	if err != nil {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"status": false, "msg": err.Error()})
+		return
+	}
+
+	activeRoom, err := h.pnm.GetActiveRoomInfo(r.Context(), claims.RoomID)
+	if err != nil {
+		if errors.Is(err, pnm.ErrRoomNotActive) {
+			writeJSON(w, http.StatusForbidden, map[string]any{"status": false, "msg": "会议未在进行中"})
+			return
+		}
+		log.Printf("[avatars] room_id=%s getActiveRoomInfo failed: %v", claims.RoomID, err)
+		writeJSON(w, http.StatusBadGateway, map[string]any{"status": false, "msg": "校验会议状态失败"})
+		return
+	}
+	if !activeRoom.HasUser(claims.UserID) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"status": false, "msg": "当前用户不在会议中"})
+		return
+	}
+
+	body, err := io.ReadAll(io.LimitReader(r.Body, 512<<10))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"status": false, "msg": "failed to read request body"})
+		return
+	}
+	var req AvatarLookupReq
+	if err := json.Unmarshal(body, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"status": false, "msg": "invalid JSON body"})
+		return
+	}
+
+	type targetUser struct {
+		userID   string
+		lookupID string
+		name     string
+	}
+	targets := make([]targetUser, 0, len(req.Users))
+	seen := make(map[string]struct{}, len(req.Users))
+	for _, u := range req.Users {
+		if len(targets) >= maxAvatarLookupUsers {
+			break
+		}
+		uid := strings.TrimSpace(u.UserID)
+		exID := strings.TrimSpace(u.ExUserID)
+		name := strings.TrimSpace(u.Name)
+		if uid == "" || isGuestOrSystemUserID(uid) {
+			continue
+		}
+		if _, dup := seen[uid]; dup {
+			continue
+		}
+		seen[uid] = struct{}{}
+		lookupID := exID
+		if lookupID == "" || isGuestOrSystemUserID(lookupID) {
+			lookupID = uid
+		}
+		targets = append(targets, targetUser{
+			userID:   uid,
+			lookupID: lookupID,
+			name:     name,
+		})
+	}
+
+	if len(targets) == 0 {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":  true,
+			"msg":     "success",
+			"avatars": map[string]string{},
+		})
+		return
+	}
+
+	roomJGBH := ""
+	roomPTURL := ""
+	if roomMeta, mErr := h.store.GetRoom(r.Context(), claims.RoomID); mErr == nil && roomMeta != nil {
+		roomJGBH = strings.TrimSpace(roomMeta.JGBH)
+		roomPTURL = strings.TrimSpace(roomMeta.PTURL)
+	}
+	scope := h.avatarScope(roomJGBH)
+
+	avatars := make(map[string]string, len(targets))
+	misses := make([]targetUser, 0)
+
+	cache, hasCache := h.store.(avatarCacheStore)
+	if hasCache {
+		lookupKeys := make([]string, 0, len(targets)*2)
+		keySeen := make(map[string]struct{}, len(targets)*2)
+		addKey := func(k string) {
+			if k == "" {
+				return
+			}
+			if _, ok := keySeen[k]; !ok {
+				keySeen[k] = struct{}{}
+				lookupKeys = append(lookupKeys, k)
+			}
+		}
+		for _, t := range targets {
+			addKey(t.userID)
+			addKey(t.lookupID)
+		}
+		if cached, cErr := cache.GetUserAvatars(r.Context(), scope, lookupKeys); cErr == nil {
+			for _, t := range targets {
+				val, ok := cached[t.lookupID]
+				if !ok && t.userID != t.lookupID {
+					val, ok = cached[t.userID]
+				}
+				if ok {
+					if val != "" {
+						avatars[t.userID] = val
+					}
+					continue
+				}
+				if t.name != "" {
+					misses = append(misses, t)
+				}
+			}
+		} else {
+			for _, t := range targets {
+				if t.name != "" {
+					misses = append(misses, t)
+				}
+			}
+		}
+	} else {
+		for _, t := range targets {
+			if t.name != "" {
+				misses = append(misses, t)
+			}
+		}
+	}
+
+	if len(misses) > 0 {
+		byName := make(map[string][]targetUser)
+		names := make([]string, 0)
+		for _, t := range misses {
+			if _, ok := byName[t.name]; !ok {
+				names = append(names, t.name)
+			}
+			byName[t.name] = append(byName[t.name], t)
+		}
+
+		lookupCtx, cancel := context.WithTimeout(r.Context(), avatarLookupTimeout)
+		defer cancel()
+
+		var (
+			mu       sync.Mutex
+			hits     = make(map[string]string)
+			negCache = make(map[string]string)
+			sem      = make(chan struct{}, avatarLookupMaxConc)
+			wg       sync.WaitGroup
+		)
+
+		for _, name := range names {
+			group := byName[name]
+			wg.Add(1)
+			go func(kw string, users []targetUser) {
+				defer wg.Done()
+				select {
+				case sem <- struct{}{}:
+				case <-lookupCtx.Done():
+					return
+				}
+				defer func() { <-sem }()
+
+				orgRes, qErr := h.oa.QueryOrg(lookupCtx, oa.OrgQueryParams{
+					OperatorUserID: claims.UserID,
+					Keyword:        kw,
+					JGBH:           roomJGBH,
+					PTURL:          roomPTURL,
+				})
+				if qErr != nil {
+					log.Printf("[avatars] room_id=%s keyword=%q query OA failed: %v", claims.RoomID, kw, qErr)
+					return
+				}
+
+				foundByID := make(map[string]string, len(orgRes.Users))
+				mu.Lock()
+				for _, ou := range orgRes.Users {
+					oid := strings.TrimSpace(ou.UserID)
+					av := strings.TrimSpace(ou.Avatar)
+					if oid != "" && av != "" {
+						foundByID[oid] = av
+						hits[oid] = av
+					}
+				}
+				for _, tu := range users {
+					av := foundByID[tu.lookupID]
+					if av == "" && tu.userID != tu.lookupID {
+						av = foundByID[tu.userID]
+					}
+					if av != "" {
+						avatars[tu.userID] = av
+						hits[tu.userID] = av
+						hits[tu.lookupID] = av
+					} else {
+						negCache[tu.lookupID] = ""
+						if tu.userID != tu.lookupID {
+							negCache[tu.userID] = ""
+						}
+					}
+				}
+				mu.Unlock()
+			}(name, group)
+		}
+		wg.Wait()
+
+		if hasCache {
+			if len(hits) > 0 {
+				_ = cache.SetUserAvatars(r.Context(), scope, hits, avatarCacheTTL)
+			}
+			if len(negCache) > 0 {
+				// Avoid overwriting a positive hit discovered in another goroutine.
+				for k := range hits {
+					delete(negCache, k)
+				}
+				if len(negCache) > 0 {
+					_ = cache.SetUserAvatars(r.Context(), scope, negCache, avatarNegativeTTL)
+				}
+			}
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":  true,
+		"msg":     "success",
+		"avatars": avatars,
 	})
 }

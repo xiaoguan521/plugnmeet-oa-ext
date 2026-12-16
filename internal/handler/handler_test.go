@@ -23,10 +23,14 @@ import (
 )
 
 type memStore struct {
-	rooms map[string]store.RoomHookMeta
+	mu      sync.Mutex
+	rooms   map[string]store.RoomHookMeta
+	avatars map[string]string
 }
 
 func (m *memStore) SaveRoom(_ context.Context, meta store.RoomHookMeta) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.rooms == nil {
 		m.rooms = map[string]store.RoomHookMeta{}
 	}
@@ -35,11 +39,37 @@ func (m *memStore) SaveRoom(_ context.Context, meta store.RoomHookMeta) error {
 }
 
 func (m *memStore) GetRoom(_ context.Context, roomID string) (*store.RoomHookMeta, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	v, ok := m.rooms[roomID]
 	if !ok {
 		return nil, nil
 	}
 	return &v, nil
+}
+
+func (m *memStore) GetUserAvatars(_ context.Context, scope string, userIDs []string) (map[string]string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	res := make(map[string]string)
+	for _, uid := range userIDs {
+		if v, ok := m.avatars[scope+":"+uid]; ok {
+			res[uid] = v
+		}
+	}
+	return res, nil
+}
+
+func (m *memStore) SetUserAvatars(_ context.Context, scope string, avatars map[string]string, _ time.Duration) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.avatars == nil {
+		m.avatars = make(map[string]string)
+	}
+	for uid, av := range avatars {
+		m.avatars[scope+":"+uid] = av
+	}
+	return nil
 }
 
 type fakePNM struct {
@@ -158,21 +188,32 @@ func (f *fakePNM) DownloadArtifact(_ context.Context, token string) ([]byte, err
 }
 
 type fakeOA struct {
-	orgResult       *oa.OrgQueryResult
-	lastOrgParams   oa.OrgQueryParams
-	lastHookURL     string
-	lastPayload     oa.InviteHookPayload
-	inviteCalled    int
-	pushURLs        []string
-	pushPayloads    []oa.JBYPushRemindPayload
+	mu            sync.Mutex
+	orgResult     *oa.OrgQueryResult
+	orgQueryFn    func(params oa.OrgQueryParams) (*oa.OrgQueryResult, error)
+	orgCalls      int
+	lastOrgParams oa.OrgQueryParams
+	lastHookURL   string
+	lastPayload   oa.InviteHookPayload
+	inviteCalled  int
+	pushURLs      []string
+	pushPayloads  []oa.JBYPushRemindPayload
 }
 
 func (f *fakeOA) QueryOrg(_ context.Context, params oa.OrgQueryParams) (*oa.OrgQueryResult, error) {
+	f.mu.Lock()
+	f.orgCalls++
 	f.lastOrgParams = params
-	if f.orgResult == nil {
+	fn := f.orgQueryFn
+	res := f.orgResult
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(params)
+	}
+	if res == nil {
 		return &oa.OrgQueryResult{Departments: []oa.Department{}, Users: []oa.OrgUser{}}, nil
 	}
-	return f.orgResult, nil
+	return res, nil
 }
 
 func (f *fakeOA) SendInviteHook(_ context.Context, hookURL string, payload oa.InviteHookPayload) error {
@@ -599,5 +640,116 @@ func TestCreateMeeting_SingleActiveRoomPerHost(t *testing.T) {
 	recMulti := sendCreate(`{"room_id":"oa-mtg-multi","room_title":"并发会","host":{"user_id":"emp_1","name":"张三"}}`)
 	if recMulti.Code != http.StatusOK || !bytes.Contains(recMulti.Body.Bytes(), []byte(`"status":true`)) {
 		t.Fatalf("should allow multiple rooms when switch disabled, got %d: %s", recMulti.Code, recMulti.Body.String())
+	}
+}
+
+func TestCreateMeetingHostHeadPhotoFallback(t *testing.T) {
+	cfg := testConfig()
+	fp := &fakePNM{}
+	st := &memStore{}
+	mh := NewMeetingHandler(cfg, fp, st)
+
+	body := []byte(`{"room_id":"oa-mtg-photo","room_title":"头像测试","host":{"user_id":"4616","name":"刘晓晨","headphoto":"https://img.example.com/4616.jpg"}}`)
+	req := httptest.NewRequest(http.MethodPost, "/ext/oa/meeting/create", bytes.NewReader(body))
+	req.Header.Set("API-KEY", cfg.PlugNmeet.APIKey)
+	req.Header.Set("HASH-SIGNATURE", auth.SignHMAC(cfg.PlugNmeet.Secret, body))
+	rec := httptest.NewRecorder()
+	mh.HandleCreateMeeting(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(fp.tokenReqs) != 1 || fp.tokenReqs[0].UserInfo.UserMetadata == nil ||
+		fp.tokenReqs[0].UserInfo.UserMetadata.ProfilePic != "https://img.example.com/4616.jpg" {
+		t.Fatalf("expected headphoto mapped to profile_pic, got %+v", fp.tokenReqs)
+	}
+}
+
+func TestHandleOrgAvatarsAndCaching(t *testing.T) {
+	cfg := testConfig()
+	now := time.Unix(1700000000, 0)
+	token := signTestJWT(cfg.PlugNmeet.Secret, cfg.PlugNmeet.APIKey, "oa-mtg-av", "4616", "刘晓晨", true, now)
+
+	fp := &fakePNM{
+		activeRoom: &pnm.ActiveRoomInfo{
+			RoomInfo: pnm.RoomInfo{RoomID: "oa-mtg-av", SID: "sid-av"},
+			Participants: []pnm.ActiveParticipant{
+				{Identity: "4616", ExUserID: "4616", Name: "刘晓晨", IsAdmin: true},
+				{Identity: "3354", ExUserID: "3354", Name: "刘启宏"},
+			},
+		},
+	}
+	foa := &fakeOA{
+		orgQueryFn: func(params oa.OrgQueryParams) (*oa.OrgQueryResult, error) {
+			switch params.Keyword {
+			case "刘晓晨":
+				return &oa.OrgQueryResult{
+					Users: []oa.OrgUser{
+						{UserID: "4616", Name: "刘晓晨", Avatar: "https://img.example.com/4616.jpg"},
+						{UserID: "9999", Name: "刘晓晨", Avatar: "https://img.example.com/other.jpg"},
+					},
+				}, nil
+			case "无头像":
+				return &oa.OrgQueryResult{
+					Users: []oa.OrgUser{
+						{UserID: "5000", Name: "无头像", Avatar: ""},
+					},
+				}, nil
+			default:
+				return &oa.OrgQueryResult{}, nil
+			}
+		},
+	}
+	st := &memStore{
+		rooms: map[string]store.RoomHookMeta{
+			"oa-mtg-av": {RoomID: "oa-mtg-av", JGBH: "1000000001"},
+		},
+	}
+	ch := NewClientHandler(cfg, fp, foa, st)
+	ch.now = func() time.Time { return now }
+
+	callAvatars := func(payload string) map[string]string {
+		req := httptest.NewRequest(http.MethodPost, "/ext/client/org/avatars", strings.NewReader(payload))
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		ch.HandleOrgAvatars(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+		}
+		var out struct {
+			Status  bool              `json:"status"`
+			Avatars map[string]string `json:"avatars"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("unmarshal response: %v", err)
+		}
+		if !out.Status {
+			t.Fatalf("expected status=true, body=%s", rec.Body.String())
+		}
+		return out.Avatars
+	}
+
+	reqBody := `{"users":[{"user_id":"4616","name":"刘晓晨"},{"user_id":"5000","name":"无头像"},{"user_id":"guest-abc","name":"外部访客"}]}`
+	av1 := callAvatars(reqBody)
+	if av1["4616"] != "https://img.example.com/4616.jpg" {
+		t.Fatalf("expected exact user_id avatar match, got %+v", av1)
+	}
+	if _, exists := av1["5000"]; exists {
+		t.Fatalf("user without avatar should not appear in avatars map: %+v", av1)
+	}
+	if _, exists := av1["guest-abc"]; exists {
+		t.Fatalf("guest user should be skipped: %+v", av1)
+	}
+	if foa.orgCalls != 2 {
+		t.Fatalf("expected 2 OA queries on first miss (4616 + 5000, guest skipped), got %d", foa.orgCalls)
+	}
+
+	// Second call should hit Redis cache for both positive (4616) and negative (5000) results -> 0 extra OA queries
+	av2 := callAvatars(reqBody)
+	if av2["4616"] != "https://img.example.com/4616.jpg" {
+		t.Fatalf("expected cached avatar on second call, got %+v", av2)
+	}
+	if foa.orgCalls != 2 {
+		t.Fatalf("expected 0 additional OA queries due to positive+negative cache, got total %d", foa.orgCalls)
 	}
 }

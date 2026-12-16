@@ -59,6 +59,7 @@ type HostInfo struct {
 	ExUserID   string `json:"ex_user_id,omitempty"`
 	Name       string `json:"name"`
 	ProfilePic string `json:"profile_pic,omitempty"`
+	HeadPhoto  string `json:"headphoto,omitempty"`
 }
 
 func (h *MeetingHandler) HandleCreateMeeting(w http.ResponseWriter, r *http.Request) {
@@ -180,6 +181,10 @@ func (h *MeetingHandler) HandleCreateMeeting(w http.ResponseWriter, r *http.Requ
 	if exUserID == "" {
 		exUserID = req.Host.UserID
 	}
+	hostProfilePic := strings.TrimSpace(req.Host.ProfilePic)
+	if hostProfilePic == "" {
+		hostProfilePic = strings.TrimSpace(req.Host.HeadPhoto)
+	}
 	token, err := h.pnm.GetJoinToken(r.Context(), pnm.GetJoinTokenReq{
 		RoomID: roomInfo.RoomID,
 		UserInfo: pnm.UserInfo{
@@ -188,7 +193,7 @@ func (h *MeetingHandler) HandleCreateMeeting(w http.ResponseWriter, r *http.Requ
 			IsAdmin: true,
 			UserMetadata: &pnm.UserMetadata{
 				ExUserID:   exUserID,
-				ProfilePic: strings.TrimSpace(req.Host.ProfilePic),
+				ProfilePic: hostProfilePic,
 			},
 		},
 	})

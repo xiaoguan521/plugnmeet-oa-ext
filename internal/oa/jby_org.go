@@ -303,6 +303,7 @@ type jbySearchEntry struct {
 	DeptFullName string `json:"deptFullName"`
 	ZBMMc        string `json:"zbmMc"`
 	EJBM         string `json:"ejbm"`
+	HeadPhoto    string `json:"headphoto"`
 	FilePath     string `json:"filepath"`
 }
 
@@ -351,11 +352,16 @@ func parseJBYGroupSearchResponse(body []byte) (*OrgQueryResult, error) {
 			dept = strings.TrimSpace(entry.EJBM)
 		}
 
+		avatar := strings.TrimSpace(entry.HeadPhoto)
+		if avatar == "" {
+			avatar = strings.TrimSpace(entry.FilePath)
+		}
+
 		res.Users = append(res.Users, OrgUser{
 			UserID:     uid,
 			Name:       name,
 			Department: dept,
-			Avatar:     strings.TrimSpace(entry.FilePath),
+			Avatar:     avatar,
 		})
 	}
 	return res, nil
