@@ -997,3 +997,79 @@ func TestCreateMeetingHostClientType(t *testing.T) {
 		t.Fatalf("expected 400 for invalid client_type, got %d: %s", recBad.Code, recBad.Body.String())
 	}
 }
+
+func TestMobileCreateAndPublicJoinHybrid(t *testing.T) {
+	cfg := testConfig()
+	fp := &fakePNM{}
+	st := &memStore{}
+	mh := NewMeetingHandler(cfg, fp, st)
+	ch := NewClientHandler(cfg, fp, &fakeOA{}, st)
+
+	// 1. Disabled when mobile_passcode is empty -> 403
+	reqOff := httptest.NewRequest(http.MethodPost, "/ext/client/meeting/mobile-create", strings.NewReader(`{"passcode":"123","name":"张三"}`))
+	recOff := httptest.NewRecorder()
+	mh.HandleMobileCreateMeeting(recOff, reqOff)
+	if recOff.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when mobile_passcode empty, got %d", recOff.Code)
+	}
+
+	// 2. Wrong passcode -> 401
+	cfg.Meeting.MobilePasscode = "corp-2026"
+	reqWrong := httptest.NewRequest(http.MethodPost, "/ext/client/meeting/mobile-create", strings.NewReader(`{"passcode":"bad","name":"张三"}`))
+	recWrong := httptest.NewRecorder()
+	mh.HandleMobileCreateMeeting(recWrong, reqWrong)
+	if recWrong.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on wrong passcode, got %d", recWrong.Code)
+	}
+
+	// 3. Valid passcode -> creates 9-digit room, generates share_code, defaults to HYBRID_WEB (1)
+	reqOK := httptest.NewRequest(http.MethodPost, "/ext/client/meeting/mobile-create", strings.NewReader(`{"passcode":"corp-2026","user_id":"mob_u1","name":"张三"}`))
+	recOK := httptest.NewRecorder()
+	mh.HandleMobileCreateMeeting(recOK, reqOK)
+	if recOK.Code != http.StatusOK {
+		t.Fatalf("expected 200 on mobile-create, got %d: %s", recOK.Code, recOK.Body.String())
+	}
+	var createRes struct {
+		Status bool `json:"status"`
+		Data   struct {
+			RoomID      string `json:"room_id"`
+			RoomTitle   string `json:"room_title"`
+			ShareCode   string `json:"share_code"`
+			ShareURL    string `json:"share_url"`
+			AccessToken string `json:"access_token"`
+			JoinURL     string `json:"join_url"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(recOK.Body.Bytes(), &createRes); err != nil {
+		t.Fatalf("unmarshal mobile-create: %v", err)
+	}
+	if !createRes.Status || len(createRes.Data.RoomID) != 9 || createRes.Data.ShareCode == "" || createRes.Data.JoinURL == "" {
+		t.Fatalf("unexpected mobile-create resp: %+v", createRes)
+	}
+	if len(fp.tokenReqs) != 1 || fp.tokenReqs[0].UserInfo.ClientType != pnm.ClientTypeHybridWeb {
+		t.Fatalf("expected default HYBRID_WEB token, got %+v", fp.tokenReqs)
+	}
+
+	// 4. Guest joining via public-join with client_type="HYBRID_WEB" gets HYBRID_WEB token + join_url
+	fp.activeRoom = &pnm.ActiveRoomInfo{
+		RoomInfo: pnm.RoomInfo{RoomID: createRes.Data.RoomID, SID: "sid-001", RoomTitle: createRes.Data.RoomTitle},
+	}
+	joinBody, _ := json.Marshal(map[string]any{
+		"room_id":     createRes.Data.RoomID,
+		"code":        createRes.Data.ShareCode,
+		"name":        "李四",
+		"client_type": "HYBRID_WEB",
+	})
+	reqJoin := httptest.NewRequest(http.MethodPost, "/ext/client/meeting/public-join", bytes.NewReader(joinBody))
+	recJoin := httptest.NewRecorder()
+	ch.HandlePublicMeetingJoin(recJoin, reqJoin)
+	if recJoin.Code != http.StatusOK {
+		t.Fatalf("expected 200 on public-join, got %d: %s", recJoin.Code, recJoin.Body.String())
+	}
+	if len(fp.tokenReqs) != 2 || fp.tokenReqs[1].UserInfo.ClientType != pnm.ClientTypeHybridWeb {
+		t.Fatalf("expected guest HYBRID_WEB token, got %+v", fp.tokenReqs)
+	}
+	if !strings.Contains(recJoin.Body.String(), `"join_url":"https://meet.example.com/?access_token=`) {
+		t.Fatalf("expected join_url in public-join resp, got %s", recJoin.Body.String())
+	}
+}

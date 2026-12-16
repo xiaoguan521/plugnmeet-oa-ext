@@ -295,9 +295,10 @@ func (h *ClientHandler) HandlePublicMeetingInfo(w http.ResponseWriter, r *http.R
 }
 
 type publicJoinReq struct {
-	RoomID string `json:"room_id"`
-	Code   string `json:"code"`
-	Name   string `json:"name"`
+	RoomID     string          `json:"room_id"`
+	Code       string          `json:"code"`
+	Name       string          `json:"name"`
+	ClientType json.RawMessage `json:"client_type,omitempty"`
 }
 
 // HandlePublicMeetingJoin validates (room_id, code, name) and issues a non-admin
@@ -373,12 +374,19 @@ func (h *ClientHandler) HandlePublicMeetingJoin(w http.ResponseWriter, r *http.R
 		return
 	}
 
+	clientType, err := parseClientType(req.ClientType)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"status": false, "msg": err.Error()})
+		return
+	}
+
 	token, err := h.pnm.GetJoinToken(r.Context(), pnm.GetJoinTokenReq{
 		RoomID: roomID,
 		UserInfo: pnm.UserInfo{
-			Name:    name,
-			UserID:  guestUserID,
-			IsAdmin: false,
+			Name:       name,
+			UserID:     guestUserID,
+			IsAdmin:    false,
+			ClientType: clientType,
 			UserMetadata: &pnm.UserMetadata{
 				ExUserID: guestUserID,
 			},
@@ -390,15 +398,29 @@ func (h *ClientHandler) HandlePublicMeetingJoin(w http.ResponseWriter, r *http.R
 		return
 	}
 
+	roomTitle := strings.TrimSpace(activeRoom.RoomInfo.RoomTitle)
+	if roomTitle == "" {
+		roomTitle = strings.TrimSpace(meta.RoomTitle)
+	}
+	if roomTitle == "" {
+		roomTitle = "视频会议"
+	}
+
 	joinPath := fmt.Sprintf("/?access_token=%s", url.QueryEscape(token))
-	log.Printf("[public-join] ok room_id=%s guest_id=%s name=%q ip=%s", roomID, guestUserID, name, ip)
+	joinURL := joinPath
+	if h.cfg.PlugNmeet.PublicBaseURL != "" {
+		joinURL = h.cfg.PlugNmeet.PublicBaseURL + joinPath
+	}
+	log.Printf("[public-join] ok room_id=%s guest_id=%s name=%q client_type=%d ip=%s", roomID, guestUserID, name, clientType, ip)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status": true,
 		"msg":    "success",
 		"data": map[string]any{
 			"room_id":      roomID,
+			"room_title":   roomTitle,
 			"access_token": token,
 			"join_path":    joinPath,
+			"join_url":     joinURL,
 		},
 	})
 }

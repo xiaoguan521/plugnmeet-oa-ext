@@ -2,15 +2,19 @@ package handler
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log"
+	"math/big"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"plugnmeet-oa-ext/internal/auth"
 	"plugnmeet-oa-ext/internal/config"
@@ -26,18 +30,20 @@ var validIDPattern = regexp.MustCompile(`^[a-zA-Z0-9-_]+$`)
 const voluntaryLeaveGraceWindow = 15 * time.Second
 
 type MeetingHandler struct {
-	cfg   *config.Config
-	pnm   pnm.Client
-	store store.RoomStore
-	now   func() time.Time
+	cfg                 *config.Config
+	pnm                 pnm.Client
+	store               store.RoomStore
+	now                 func() time.Time
+	mobileCreateLimiter *ipRateLimiter
 }
 
 func NewMeetingHandler(cfg *config.Config, pnmClient pnm.Client, roomStore store.RoomStore) *MeetingHandler {
 	return &MeetingHandler{
-		cfg:   cfg,
-		pnm:   pnmClient,
-		store: roomStore,
-		now:   time.Now,
+		cfg:                 cfg,
+		pnm:                 pnmClient,
+		store:               roomStore,
+		now:                 time.Now,
+		mobileCreateLimiter: newIPRateLimiter(),
 	}
 }
 
@@ -531,4 +537,243 @@ func writeJSON(w http.ResponseWriter, statusCode int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(statusCode)
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+type mobileCreateReq struct {
+	Passcode             string          `json:"passcode"`
+	UserID               string          `json:"user_id,omitempty"`
+	Name                 string          `json:"name"`
+	RoomTitle            string          `json:"room_title,omitempty"`
+	ClientType           json.RawMessage `json:"client_type,omitempty"`
+	EnableCloudRecording bool            `json:"enable_cloud_recording,omitempty"`
+}
+
+func generateNumericRoomID() (string, error) {
+	// 9-digit meeting number (100000000 - 999999999), easy to dictate and enter.
+	n, err := rand.Int(rand.Reader, big.NewInt(900000000))
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%09d", n.Int64()+100000000), nil
+}
+
+func generateMobileUserID() (string, error) {
+	buf := make([]byte, 5)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	return "mobile_" + hex.EncodeToString(buf), nil
+}
+
+// HandleMobileCreateMeeting allows the standalone mobile app to create a quick
+// meeting authenticated by meeting.mobile_passcode (never exposing API secrets).
+func (h *MeetingHandler) HandleMobileCreateMeeting(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"status": false, "msg": "method not allowed"})
+		return
+	}
+
+	configuredPasscode := strings.TrimSpace(h.cfg.Meeting.MobilePasscode)
+	if configuredPasscode == "" {
+		writeJSON(w, http.StatusForbidden, map[string]any{"status": false, "msg": "服务端未启用移动端快捷发起会议"})
+		return
+	}
+
+	ip := extractClientIP(r)
+	if h.mobileCreateLimiter != nil && !h.mobileCreateLimiter.allow(ip, 10, h.now()) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{"status": false, "msg": "请求过于频繁，请稍后再试"})
+		return
+	}
+
+	rawBody, err := io.ReadAll(io.LimitReader(r.Body, 32*1024))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"status": false, "msg": "读取请求体失败"})
+		return
+	}
+	var req mobileCreateReq
+	if err := json.Unmarshal(rawBody, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"status": false, "msg": "请求体 JSON 格式错误"})
+		return
+	}
+
+	if !verifyAdminPassword(strings.TrimSpace(req.Passcode), configuredPasscode) {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"status": false, "msg": "企业口令不正确"})
+		return
+	}
+
+	name := strings.TrimSpace(req.Name)
+	if n := utf8.RuneCountInString(name); n == 0 || n > maxGuestNameRunes {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"status": false, "msg": "请输入 1-32 位有效姓名"})
+		return
+	}
+
+	userID := strings.TrimSpace(req.UserID)
+	if userID == "" {
+		uid, gErr := generateMobileUserID()
+		if gErr != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"status": false, "msg": "生成用户标识失败"})
+			return
+		}
+		userID = uid
+	} else if !validIDPattern.MatchString(userID) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"status": false, "msg": "user_id 格式不合法"})
+		return
+	}
+
+	clientType := pnm.ClientTypeHybridWeb
+	if len(strings.TrimSpace(string(req.ClientType))) > 0 {
+		parsed, cErr := parseClientType(req.ClientType)
+		if cErr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"status": false, "msg": cErr.Error()})
+			return
+		}
+		clientType = parsed
+	}
+	ctRaw, _ := json.Marshal(clientType)
+
+	roomTitle := strings.TrimSpace(req.RoomTitle)
+	if roomTitle == "" {
+		roomTitle = name + "的快速会议"
+	}
+
+	host := HostInfo{
+		UserID:     userID,
+		ExUserID:   userID,
+		Name:       name,
+		ClientType: ctRaw,
+	}
+
+	buildShareURL := func(roomID, code string) string {
+		if code == "" {
+			return ""
+		}
+		p := fmt.Sprintf("/assets/join.html?room_id=%s&code=%s", url.QueryEscape(roomID), url.QueryEscape(code))
+		if h.cfg.PlugNmeet.PublicBaseURL != "" {
+			return h.cfg.PlugNmeet.PublicBaseURL + p
+		}
+		return p
+	}
+
+	// Reuse single-active-room rejoin/block logic cleanly
+	if h.cfg.Meeting.IsSingleActiveRoomPerHost() {
+		conflict, cErr := h.findHostActiveConflict(r.Context(), "", host)
+		if cErr != nil {
+			log.Printf("[mobile-create] host=%s conflict check failed: %v", userID, cErr)
+			writeJSON(w, http.StatusBadGateway, map[string]any{"status": false, "msg": "校验当前进行中会议状态失败"})
+			return
+		}
+		if conflict != nil {
+			title := conflict.RoomTitle
+			if title == "" {
+				title = conflict.RoomID
+			}
+			if h.cfg.Meeting.GetHostConflictAction() == "rejoin" {
+				token, joinURL, tErr := h.mintHostJoinToken(r.Context(), conflict.RoomID, host)
+				if tErr != nil {
+					writeJSON(w, http.StatusBadGateway, map[string]any{"status": false, "msg": tErr.Error()})
+					return
+				}
+				shareCode := ""
+				if conflict.Meta != nil {
+					shareCode = strings.TrimSpace(conflict.Meta.ShareCode)
+				}
+				if conflict.Meta != nil && (clearVoluntaryLeave(conflict.Meta, host) || shareCode == "") {
+					updated := cloneMetaWithoutHostLeave(conflict.Meta, host)
+					if shareCode == "" {
+						if code, gErr := generateShareCode(); gErr == nil {
+							updated.ShareCode = code
+							shareCode = code
+						}
+					}
+					_ = h.store.SaveRoom(r.Context(), updated)
+				}
+				log.Printf("[mobile-create] rejoined room_id=%s host=%s ip=%s", conflict.RoomID, userID, ip)
+				writeJSON(w, http.StatusOK, map[string]any{
+					"status": true,
+					"msg":    "success",
+					"data": map[string]any{
+						"room_id":      conflict.RoomID,
+						"sid":          conflict.SID,
+						"room_title":   title,
+						"share_code":   shareCode,
+						"share_url":    buildShareURL(conflict.RoomID, shareCode),
+						"rejoined":     true,
+						"access_token": token,
+						"join_url":     joinURL,
+					},
+				})
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"status": false,
+				"code":   "HOST_HAS_ACTIVE_MEETING",
+				"msg":    fmt.Sprintf("您当前有进行中的会议《%s》，请先返回或结束原会议后再新建", title),
+				"data": map[string]any{
+					"room_id":    conflict.RoomID,
+					"sid":        conflict.SID,
+					"room_title": title,
+				},
+			})
+			return
+		}
+	}
+
+	roomID, err := generateNumericRoomID()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"status": false, "msg": "生成会议号失败"})
+		return
+	}
+	createReq := CreateMeetingReq{
+		RoomID:               roomID,
+		RoomTitle:            roomTitle,
+		RoomType:             "meeting",
+		EnableCloudRecording: req.EnableCloudRecording,
+		Host:                 host,
+	}
+	pnmReq := buildPNMCreateReq(&createReq)
+	roomInfo, err := h.pnm.CreateRoom(r.Context(), pnmReq)
+	if err != nil {
+		log.Printf("[mobile-create] room_id=%s create room failed: %v", roomID, err)
+		writeJSON(w, http.StatusBadGateway, map[string]any{"status": false, "msg": err.Error()})
+		return
+	}
+
+	shareCode, _ := generateShareCode()
+	hookMeta := store.RoomHookMeta{
+		RoomID:       roomInfo.RoomID,
+		RoomSID:      roomInfo.SID,
+		RoomTitle:    roomTitle,
+		ShareCode:    shareCode,
+		CreatedBy:    userID,
+		CreatedAt:    h.now().UTC().Unix(),
+		EmptyTimeout: pnmReq.EmptyTimeout,
+	}
+	if err := h.store.SaveRoom(r.Context(), hookMeta); err != nil {
+		log.Printf("[mobile-create] room_id=%s save meta failed: %v", roomInfo.RoomID, err)
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"status": false, "msg": "保存会议信息失败"})
+		return
+	}
+
+	token, joinURL, err := h.mintHostJoinToken(r.Context(), roomInfo.RoomID, host)
+	if err != nil {
+		log.Printf("[mobile-create] room_id=%s getJoinToken failed: %v", roomInfo.RoomID, err)
+		writeJSON(w, http.StatusBadGateway, map[string]any{"status": false, "msg": err.Error()})
+		return
+	}
+
+	log.Printf("[mobile-create] ok room_id=%s host=%s client_type=%d ip=%s", roomInfo.RoomID, userID, clientType, ip)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": true,
+		"msg":    "success",
+		"data": map[string]any{
+			"room_id":      roomInfo.RoomID,
+			"sid":          roomInfo.SID,
+			"room_title":   roomTitle,
+			"share_code":   shareCode,
+			"share_url":    buildShareURL(roomInfo.RoomID, shareCode),
+			"rejoined":     false,
+			"access_token": token,
+			"join_url":     joinURL,
+		},
+	})
 }

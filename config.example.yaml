@@ -9,6 +9,9 @@ meeting:
   #   若主持人此前在会中主动点击了「仅离开会议」，则放行创建新会议
   # - "block"：返回 HOST_HAS_ACTIVE_MEETING 拦截提示
   host_conflict_action: "rejoin"
+  # 可选：独立移动 App「快速会议」企业口令（留空则关闭 /ext/client/meeting/mobile-create）
+  # 支持明文或 "sha256:<64位小写hex>" 格式
+  mobile_passcode: ""
 
 admin:
   # 内嵌运维管理后台（仅限内网 Nginx 入口访问，默认关闭）

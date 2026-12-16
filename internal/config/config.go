@@ -34,6 +34,9 @@ type MeetingConfig struct {
 	// an active room for the same host: "rejoin" (default, re-issue join token
 	// for the existing room) or "block" (return HOST_HAS_ACTIVE_MEETING).
 	HostConflictAction string `yaml:"host_conflict_action"`
+	// MobilePasscode enables POST /ext/client/meeting/mobile-create when non-empty.
+	// Supports plaintext or "sha256:<64-hex>" format.
+	MobilePasscode string `yaml:"mobile_passcode"`
 }
 
 func (m MeetingConfig) IsSingleActiveRoomPerHost() bool {

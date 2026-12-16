@@ -104,6 +104,7 @@ func main() {
 	mux.HandleFunc("/ext/client/meeting/share-info", clientHandler.HandleShareInfo)
 	mux.HandleFunc("/ext/client/meeting/public-info", clientHandler.HandlePublicMeetingInfo)
 	mux.HandleFunc("/ext/client/meeting/public-join", clientHandler.HandlePublicMeetingJoin)
+	mux.HandleFunc("/ext/client/meeting/mobile-create", meetingHandler.HandleMobileCreateMeeting)
 	adminHandler.RegisterRoutes(mux)
 
 	srv := &http.Server{
