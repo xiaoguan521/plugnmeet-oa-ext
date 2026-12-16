@@ -833,9 +833,11 @@ func TestCreateMeeting_HostConflictRejoinAndVoluntaryLeave(t *testing.T) {
 		},
 	}
 
+	currentNow := now
 	mh := NewMeetingHandler(cfg, fp, st)
+	mh.now = func() time.Time { return currentNow }
 	ch := NewClientHandler(cfg, fp, &fakeOA{}, st)
-	ch.now = func() time.Time { return now }
+	ch.now = func() time.Time { return currentNow }
 
 	sendCreate := func(bodyStr string) *httptest.ResponseRecorder {
 		b := []byte(bodyStr)
@@ -874,7 +876,7 @@ func TestCreateMeeting_HostConflictRejoinAndVoluntaryLeave(t *testing.T) {
 	}
 
 	// 2. Non-admin attendee calling /ext/client/meeting/host-left -> 403 Forbidden
-	attendeeTok := signTestJWT(cfg.PlugNmeet.Secret, cfg.PlugNmeet.APIKey, "oa-mtg-old", "emp_2", "李四", false, now)
+	attendeeTok := signTestJWT(cfg.PlugNmeet.Secret, cfg.PlugNmeet.APIKey, "oa-mtg-old", "emp_2", "李四", false, currentNow)
 	reqNonAdmin := httptest.NewRequest(http.MethodPost, "/ext/client/meeting/host-left", nil)
 	reqNonAdmin.Header.Set("Authorization", "Bearer "+attendeeTok)
 	recNonAdmin := httptest.NewRecorder()
@@ -883,8 +885,22 @@ func TestCreateMeeting_HostConflictRejoinAndVoluntaryLeave(t *testing.T) {
 		t.Fatalf("expected 403 for non-admin host-left, got %d: %s", recNonAdmin.Code, recNonAdmin.Body.String())
 	}
 
-	// 3. Host voluntarily clicks "Leave only" -> POST /ext/client/meeting/host-left marks flag in Redis
-	hostTok := signTestJWT(cfg.PlugNmeet.Secret, cfg.PlugNmeet.APIKey, "oa-mtg-old", "emp_1", "张三", true, now)
+	// 2b. Another promoted co-host leaving must NOT override the primary host's rejoin state
+	coHostTok := signTestJWT(cfg.PlugNmeet.Secret, cfg.PlugNmeet.APIKey, "oa-mtg-old", "emp_cohost", "副主持", true, currentNow)
+	reqCoHostLeft := httptest.NewRequest(http.MethodPost, "/ext/client/meeting/host-left", nil)
+	reqCoHostLeft.Header.Set("Authorization", "Bearer "+coHostTok)
+	recCoHostLeft := httptest.NewRecorder()
+	ch.HandleHostLeft(recCoHostLeft, reqCoHostLeft)
+	if recCoHostLeft.Code != http.StatusOK {
+		t.Fatalf("expected 200 for co-host leave, got %d", recCoHostLeft.Code)
+	}
+	recStillRejoin := sendCreate(`{"room_id":"oa-mtg-new-2","room_title":"新会2","host":{"user_id":"emp_1","name":"张三"}}`)
+	if recStillRejoin.Code != http.StatusOK || !strings.Contains(recStillRejoin.Body.String(), `"rejoined":true`) {
+		t.Fatalf("co-host leaving must not disable primary host rejoin: %s", recStillRejoin.Body.String())
+	}
+
+	// 3. Host voluntarily clicks "Leave only" -> POST /ext/client/meeting/host-left marks per-user timestamp
+	hostTok := signTestJWT(cfg.PlugNmeet.Secret, cfg.PlugNmeet.APIKey, "oa-mtg-old", "emp_1", "张三", true, currentNow)
 	reqHostLeft := httptest.NewRequest(http.MethodPost, "/ext/client/meeting/host-left", nil)
 	reqHostLeft.Header.Set("Authorization", "Bearer "+hostTok)
 	recHostLeft := httptest.NewRecorder()
@@ -893,14 +909,19 @@ func TestCreateMeeting_HostConflictRejoinAndVoluntaryLeave(t *testing.T) {
 		t.Fatalf("expected 200 for host-left, got %d: %s", recHostLeft.Code, recHostLeft.Body.String())
 	}
 	metaAfterLeft, _ := st.GetRoom(context.Background(), "oa-mtg-old")
-	if metaAfterLeft == nil || !metaAfterLeft.HostVoluntarilyLeft {
-		t.Fatalf("expected HostVoluntarilyLeft=true in store, got %+v", metaAfterLeft)
+	if metaAfterLeft == nil || metaAfterLeft.VoluntarilyLeftUsers["emp_1"] != currentNow.Unix() {
+		t.Fatalf("expected VoluntarilyLeftUsers[emp_1] set in store, got %+v", metaAfterLeft)
 	}
 
-	// 4. Host starts a new meeting after voluntarily leaving -> allowed to create brand-new room
+	// 4. Even if LiveKit still briefly reports emp_1 online 3s after leaving (grace window),
+	// starting a brand-new meeting must still succeed instead of pulling host back to old room.
+	fp.activeRooms[0].Participants = append(fp.activeRooms[0].Participants, pnm.ActiveParticipant{
+		Identity: "emp_1", ExUserID: "emp_1", Name: "张三", IsAdmin: true,
+	})
+	currentNow = currentNow.Add(3 * time.Second)
 	recNew := sendCreate(`{"room_id":"oa-mtg-brand-new","room_title":"第二场会","host":{"user_id":"emp_1","name":"张三"}}`)
 	if recNew.Code != http.StatusOK {
-		t.Fatalf("expected 200 on new room after voluntary leave, got %d: %s", recNew.Code, recNew.Body.String())
+		t.Fatalf("expected 200 on new room within voluntary-leave grace window, got %d: %s", recNew.Code, recNew.Body.String())
 	}
 	var newResp struct {
 		Status bool `json:"status"`
@@ -916,17 +937,28 @@ func TestCreateMeeting_HostConflictRejoinAndVoluntaryLeave(t *testing.T) {
 		t.Fatalf("expected brand-new room created, got resp=%+v createCalled=%d", newResp, fp.createCalled)
 	}
 
-	// 5. If host later returns online as admin in oa-mtg-old despite old HostVoluntarilyLeft flag,
-	// conflict check still triggers rejoin and clears HostVoluntarilyLeft.
-	fp.activeRooms[0].Participants = append(fp.activeRooms[0].Participants, pnm.ActiveParticipant{
-		Identity: "emp_1", ExUserID: "emp_1", Name: "张三", IsAdmin: true,
-	})
+	// 5. After grace window (>15s), if host is still/again online as admin in oa-mtg-old,
+	// conflict check triggers rejoin and clears emp_1's voluntary leave entry (preserving co-host's).
+	currentNow = currentNow.Add(20 * time.Second)
 	recOnline := sendCreate(`{"room_id":"oa-mtg-another","room_title":"又一场会","host":{"user_id":"emp_1","name":"张三"}}`)
 	if recOnline.Code != http.StatusOK || !strings.Contains(recOnline.Body.String(), `"rejoined":true`) || !strings.Contains(recOnline.Body.String(), `"room_id":"oa-mtg-old"`) {
-		t.Fatalf("expected rejoin to oa-mtg-old when host is online admin, got %d: %s", recOnline.Code, recOnline.Body.String())
+		t.Fatalf("expected rejoin to oa-mtg-old when host is online admin past grace window, got %d: %s", recOnline.Code, recOnline.Body.String())
 	}
 	metaCleared, _ := st.GetRoom(context.Background(), "oa-mtg-old")
-	if metaCleared == nil || metaCleared.HostVoluntarilyLeft {
-		t.Fatalf("expected HostVoluntarilyLeft cleared after rejoin, got %+v", metaCleared)
+	if metaCleared == nil || metaCleared.VoluntarilyLeftUsers["emp_1"] != 0 || metaCleared.VoluntarilyLeftUsers["emp_cohost"] == 0 {
+		t.Fatalf("expected emp_1 cleared and emp_cohost preserved, got %+v", metaCleared)
+	}
+
+	// 6. Calling host-left for an ended/non-existent room with no Redis meta must NOT write orphan metadata
+	endedTok := signTestJWT(cfg.PlugNmeet.Secret, cfg.PlugNmeet.APIKey, "oa-mtg-ended", "emp_1", "张三", true, currentNow)
+	reqEnded := httptest.NewRequest(http.MethodPost, "/ext/client/meeting/host-left", nil)
+	reqEnded.Header.Set("Authorization", "Bearer "+endedTok)
+	recEnded := httptest.NewRecorder()
+	ch.HandleHostLeft(recEnded, reqEnded)
+	if recEnded.Code != http.StatusOK {
+		t.Fatalf("expected 200 no-op for ended room, got %d: %s", recEnded.Code, recEnded.Body.String())
+	}
+	if orphan, _ := st.GetRoom(context.Background(), "oa-mtg-ended"); orphan != nil {
+		t.Fatalf("must not create orphan Redis meta for inactive room, got %+v", orphan)
 	}
 }

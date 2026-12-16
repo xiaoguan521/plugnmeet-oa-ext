@@ -819,13 +819,26 @@ func (h *ClientHandler) HandleHostLeft(w http.ResponseWriter, r *http.Request) {
 	if meta != nil {
 		updated = *meta
 	} else {
+		if _, rErr := h.pnm.GetActiveRoomInfo(r.Context(), claims.RoomID); rErr != nil {
+			if errors.Is(rErr, pnm.ErrRoomNotActive) {
+				writeJSON(w, http.StatusOK, map[string]any{"status": true, "msg": "ok"})
+				return
+			}
+			log.Printf("[host-left] room_id=%s user_id=%s check active room failed: %v", claims.RoomID, claims.UserID, rErr)
+			writeJSON(w, http.StatusBadGateway, map[string]any{"status": false, "msg": "校验会议状态失败"})
+			return
+		}
 		updated = store.RoomHookMeta{
 			RoomID:    claims.RoomID,
-			CreatedBy: claims.UserID,
 			CreatedAt: h.now().UTC().Unix(),
 		}
 	}
-	updated.HostVoluntarilyLeft = true
+	leftUsers := make(map[string]int64, len(updated.VoluntarilyLeftUsers)+1)
+	for uid, ts := range updated.VoluntarilyLeftUsers {
+		leftUsers[uid] = ts
+	}
+	leftUsers[claims.UserID] = h.now().UTC().Unix()
+	updated.VoluntarilyLeftUsers = leftUsers
 
 	if err := h.store.SaveRoom(r.Context(), updated); err != nil {
 		log.Printf("[host-left] room_id=%s user_id=%s save redis failed: %v", claims.RoomID, claims.UserID, err)

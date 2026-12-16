@@ -21,6 +21,10 @@ import (
 
 var validIDPattern = regexp.MustCompile(`^[a-zA-Z0-9-_]+$`)
 
+// voluntaryLeaveGraceWindow tolerates LiveKit/PlugNmeet participant removal lag
+// immediately after a host clicks "Leave meeting" and quickly starts a new one.
+const voluntaryLeaveGraceWindow = 15 * time.Second
+
 type MeetingHandler struct {
 	cfg   *config.Config
 	pnm   pnm.Client
@@ -122,11 +126,10 @@ func (h *MeetingHandler) HandleCreateMeeting(w http.ResponseWriter, r *http.Requ
 					writeJSON(w, http.StatusBadGateway, map[string]any{"status": false, "msg": tErr.Error()})
 					return
 				}
-				if conflict.Meta != nil && conflict.Meta.HostVoluntarilyLeft {
-					updated := *conflict.Meta
-					updated.HostVoluntarilyLeft = false
+				if conflict.Meta != nil && clearVoluntaryLeave(conflict.Meta, req.Host) {
+					updated := cloneMetaWithoutHostLeave(conflict.Meta, req.Host)
 					if sErr := h.store.SaveRoom(r.Context(), updated); sErr != nil {
-						log.Printf("[create] rejoin clear host_voluntarily_left failed room_id=%s: %v", conflict.RoomID, sErr)
+						log.Printf("[create] rejoin clear voluntary leave failed room_id=%s: %v", conflict.RoomID, sErr)
 					}
 				}
 				log.Printf("[create] rejoined existing_room_id=%s requested_room_id=%s host=%s existing_title=%q",
@@ -200,6 +203,10 @@ func (h *MeetingHandler) HandleCreateMeeting(w http.ResponseWriter, r *http.Requ
 		}
 		if existing.ShareCode != "" && (roomInfo.SID == "" || existing.RoomSID == roomInfo.SID) {
 			hookMeta.ShareCode = existing.ShareCode
+		}
+		if len(existing.VoluntarilyLeftUsers) > 0 && (roomInfo.SID == "" || existing.RoomSID == roomInfo.SID) {
+			preserved := cloneMetaWithoutHostLeave(existing, req.Host)
+			hookMeta.VoluntarilyLeftUsers = preserved.VoluntarilyLeftUsers
 		}
 	}
 	if err := h.store.SaveRoom(r.Context(), hookMeta); err != nil {
@@ -300,10 +307,14 @@ func (h *MeetingHandler) findHostActiveConflict(ctx context.Context, targetRoomI
 		if !isCreator && !isOnlineAdmin {
 			continue
 		}
-		// If the host voluntarily clicked "Leave only" and is no longer an online
-		// admin in the old room, allow them to start a brand-new meeting.
-		if meta != nil && meta.HostVoluntarilyLeft && !isOnlineAdmin {
-			continue
+		// If this specific host voluntarily clicked "Leave only", allow starting
+		// a brand-new meeting once offline, or within the short grace window to
+		// tolerate LiveKit participant-disconnect propagation delay.
+		if leftAt := voluntaryLeaveTimestamp(meta, hostID, hostExID); leftAt > 0 {
+			withinGrace := h.now().UTC().Unix()-leftAt <= int64(voluntaryLeaveGraceWindow.Seconds())
+			if !isOnlineAdmin || withinGrace {
+				continue
+			}
 		}
 
 		conflict := &hostActiveConflict{
@@ -321,6 +332,66 @@ func (h *MeetingHandler) findHostActiveConflict(ctx context.Context, targetRoomI
 		return conflict, nil
 	}
 	return nil, nil
+}
+
+func voluntaryLeaveTimestamp(meta *store.RoomHookMeta, hostID, hostExID string) int64 {
+	if meta == nil || len(meta.VoluntarilyLeftUsers) == 0 {
+		return 0
+	}
+	var latest int64
+	if hostID != "" {
+		if ts := meta.VoluntarilyLeftUsers[hostID]; ts > latest {
+			latest = ts
+		}
+	}
+	if hostExID != "" {
+		if ts := meta.VoluntarilyLeftUsers[hostExID]; ts > latest {
+			latest = ts
+		}
+	}
+	return latest
+}
+
+func clearVoluntaryLeave(meta *store.RoomHookMeta, host HostInfo) bool {
+	if meta == nil || len(meta.VoluntarilyLeftUsers) == 0 {
+		return false
+	}
+	hostID := strings.TrimSpace(host.UserID)
+	hostExID := strings.TrimSpace(host.ExUserID)
+	if hostID != "" {
+		if _, ok := meta.VoluntarilyLeftUsers[hostID]; ok {
+			return true
+		}
+	}
+	if hostExID != "" {
+		if _, ok := meta.VoluntarilyLeftUsers[hostExID]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func cloneMetaWithoutHostLeave(meta *store.RoomHookMeta, host HostInfo) store.RoomHookMeta {
+	updated := *meta
+	if len(meta.VoluntarilyLeftUsers) == 0 {
+		updated.VoluntarilyLeftUsers = nil
+		return updated
+	}
+	hostID := strings.TrimSpace(host.UserID)
+	hostExID := strings.TrimSpace(host.ExUserID)
+	copied := make(map[string]int64, len(meta.VoluntarilyLeftUsers))
+	for uid, ts := range meta.VoluntarilyLeftUsers {
+		if (hostID != "" && uid == hostID) || (hostExID != "" && uid == hostExID) {
+			continue
+		}
+		copied[uid] = ts
+	}
+	if len(copied) == 0 {
+		updated.VoluntarilyLeftUsers = nil
+	} else {
+		updated.VoluntarilyLeftUsers = copied
+	}
+	return updated
 }
 
 func validateCreateReq(req *CreateMeetingReq, allowedHookHosts []string) error {

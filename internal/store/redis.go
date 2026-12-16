@@ -20,10 +20,10 @@ type RoomHookMeta struct {
 	JGBH          string `json:"jgbh,omitempty"`
 	PTURL         string `json:"pt_url,omitempty"`
 	ShareCode     string `json:"share_code,omitempty"`
-	CreatedBy           string `json:"created_by,omitempty"`
-	CreatedAt           int64  `json:"created_at"`
-	EmptyTimeout        uint32 `json:"empty_timeout,omitempty"`
-	HostVoluntarilyLeft bool   `json:"host_voluntarily_left,omitempty"`
+	CreatedBy            string           `json:"created_by,omitempty"`
+	CreatedAt            int64            `json:"created_at"`
+	EmptyTimeout         uint32           `json:"empty_timeout,omitempty"`
+	VoluntarilyLeftUsers map[string]int64 `json:"voluntarily_left_users,omitempty"`
 }
 
 type RoomStore interface {
