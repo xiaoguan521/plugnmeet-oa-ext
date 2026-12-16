@@ -34,15 +34,23 @@ type avatarCacheStore interface {
 	SetUserAvatars(ctx context.Context, scope string, avatars map[string]string, ttl time.Duration) error
 }
 
+type avatarInflightCall struct {
+	done chan struct{}
+	res  *oa.OrgQueryResult
+	err  error
+}
+
 type ClientHandler struct {
-	cfg         *config.Config
-	pnm         pnm.Client
-	oa          oa.Client
-	store       store.RoomStore
-	now         func() time.Time
-	infoLimiter *ipRateLimiter
-	joinLimiter *ipRateLimiter
-	shareMu     sync.Mutex
+	cfg           *config.Config
+	pnm           pnm.Client
+	oa            oa.Client
+	store         store.RoomStore
+	now           func() time.Time
+	infoLimiter   *ipRateLimiter
+	joinLimiter   *ipRateLimiter
+	shareMu       sync.Mutex
+	avatarFlightMu sync.Mutex
+	avatarFlight   map[string]*avatarInflightCall
 }
 
 func NewClientHandler(cfg *config.Config, pnmClient pnm.Client, oaClient oa.Client, roomStore store.RoomStore) *ClientHandler {
@@ -551,6 +559,9 @@ func (h *ClientHandler) HandleOrgAvatars(w http.ResponseWriter, r *http.Request)
 		if uid == "" || isGuestOrSystemUserID(uid) {
 			continue
 		}
+		if !activeRoom.HasUser(uid) && (exID == "" || !activeRoom.HasUser(exID)) {
+			continue
+		}
 		if _, dup := seen[uid]; dup {
 			continue
 		}
@@ -667,7 +678,7 @@ func (h *ClientHandler) HandleOrgAvatars(w http.ResponseWriter, r *http.Request)
 				}
 				defer func() { <-sem }()
 
-				orgRes, qErr := h.oa.QueryOrg(lookupCtx, oa.OrgQueryParams{
+				orgRes, qErr := h.queryOrgAvatarsSingleflight(lookupCtx, scope, oa.OrgQueryParams{
 					OperatorUserID: claims.UserID,
 					Keyword:        kw,
 					JGBH:           roomJGBH,
@@ -730,4 +741,48 @@ func (h *ClientHandler) HandleOrgAvatars(w http.ResponseWriter, r *http.Request)
 		"msg":     "success",
 		"avatars": avatars,
 	})
+}
+
+// queryOrgAvatarsSingleflight coalesces concurrent cold-cache OA lookups for the
+// same (scope, pt_url, keyword) across simultaneous client requests.
+func (h *ClientHandler) queryOrgAvatarsSingleflight(
+	ctx context.Context,
+	scope string,
+	params oa.OrgQueryParams,
+) (*oa.OrgQueryResult, error) {
+	key := scope + "\x00" + strings.TrimSpace(params.PTURL) + "\x00" + params.Keyword
+
+	h.avatarFlightMu.Lock()
+	if h.avatarFlight == nil {
+		h.avatarFlight = make(map[string]*avatarInflightCall)
+	}
+	if call, ok := h.avatarFlight[key]; ok {
+		h.avatarFlightMu.Unlock()
+		select {
+		case <-call.done:
+			return call.res, call.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	call := &avatarInflightCall{done: make(chan struct{})}
+	h.avatarFlight[key] = call
+	h.avatarFlightMu.Unlock()
+
+	go func() {
+		reqCtx, cancel := context.WithTimeout(context.Background(), avatarLookupTimeout)
+		defer cancel()
+		call.res, call.err = h.oa.QueryOrg(reqCtx, params)
+		h.avatarFlightMu.Lock()
+		delete(h.avatarFlight, key)
+		h.avatarFlightMu.Unlock()
+		close(call.done)
+	}()
+
+	select {
+	case <-call.done:
+		return call.res, call.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }

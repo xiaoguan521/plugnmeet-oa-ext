@@ -676,6 +676,7 @@ func TestHandleOrgAvatarsAndCaching(t *testing.T) {
 			Participants: []pnm.ActiveParticipant{
 				{Identity: "4616", ExUserID: "4616", Name: "刘晓晨", IsAdmin: true},
 				{Identity: "3354", ExUserID: "3354", Name: "刘启宏"},
+				{Identity: "5000", ExUserID: "5000", Name: "无头像"},
 			},
 		},
 	}
@@ -729,7 +730,7 @@ func TestHandleOrgAvatarsAndCaching(t *testing.T) {
 		return out.Avatars
 	}
 
-	reqBody := `{"users":[{"user_id":"4616","name":"刘晓晨"},{"user_id":"5000","name":"无头像"},{"user_id":"guest-abc","name":"外部访客"}]}`
+	reqBody := `{"users":[{"user_id":"4616","name":"刘晓晨"},{"user_id":"5000","name":"无头像"},{"user_id":"8888","name":"不在会人员"},{"user_id":"guest-abc","name":"外部访客"}]}`
 	av1 := callAvatars(reqBody)
 	if av1["4616"] != "https://img.example.com/4616.jpg" {
 		t.Fatalf("expected exact user_id avatar match, got %+v", av1)
@@ -737,11 +738,14 @@ func TestHandleOrgAvatarsAndCaching(t *testing.T) {
 	if _, exists := av1["5000"]; exists {
 		t.Fatalf("user without avatar should not appear in avatars map: %+v", av1)
 	}
+	if _, exists := av1["8888"]; exists {
+		t.Fatalf("non-room user should be rejected: %+v", av1)
+	}
 	if _, exists := av1["guest-abc"]; exists {
 		t.Fatalf("guest user should be skipped: %+v", av1)
 	}
 	if foa.orgCalls != 2 {
-		t.Fatalf("expected 2 OA queries on first miss (4616 + 5000, guest skipped), got %d", foa.orgCalls)
+		t.Fatalf("expected 2 OA queries on first miss (4616 + 5000, non-room & guest skipped), got %d", foa.orgCalls)
 	}
 
 	// Second call should hit Redis cache for both positive (4616) and negative (5000) results -> 0 extra OA queries
@@ -751,5 +755,55 @@ func TestHandleOrgAvatarsAndCaching(t *testing.T) {
 	}
 	if foa.orgCalls != 2 {
 		t.Fatalf("expected 0 additional OA queries due to positive+negative cache, got total %d", foa.orgCalls)
+	}
+}
+
+func TestHandleOrgAvatarsSingleflight(t *testing.T) {
+	cfg := testConfig()
+	now := time.Unix(1700000000, 0)
+	token := signTestJWT(cfg.PlugNmeet.Secret, cfg.PlugNmeet.APIKey, "oa-mtg-sf", "4616", "刘晓晨", true, now)
+
+	fp := &fakePNM{
+		activeRoom: &pnm.ActiveRoomInfo{
+			RoomInfo: pnm.RoomInfo{RoomID: "oa-mtg-sf", SID: "sid-sf"},
+			Participants: []pnm.ActiveParticipant{
+				{Identity: "4616", ExUserID: "4616", Name: "刘晓晨", IsAdmin: true},
+			},
+		},
+	}
+	foa := &fakeOA{
+		orgQueryFn: func(_ oa.OrgQueryParams) (*oa.OrgQueryResult, error) {
+			time.Sleep(40 * time.Millisecond)
+			return &oa.OrgQueryResult{
+				Users: []oa.OrgUser{{UserID: "4616", Name: "刘晓晨", Avatar: "https://img.example.com/4616.jpg"}},
+			}, nil
+		},
+	}
+	ch := NewClientHandler(cfg, fp, foa, &memStore{})
+	ch.now = func() time.Time { return now }
+
+	const callers = 8
+	var wg sync.WaitGroup
+	errs := make(chan error, callers)
+	for i := 0; i < callers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			req := httptest.NewRequest(http.MethodPost, "/ext/client/org/avatars", strings.NewReader(`{"users":[{"user_id":"4616","name":"刘晓晨"}]}`))
+			req.Header.Set("Authorization", "Bearer "+token)
+			rec := httptest.NewRecorder()
+			ch.HandleOrgAvatars(rec, req)
+			if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "https://img.example.com/4616.jpg") {
+				errs <- errors.New("unexpected response: " + rec.Body.String())
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+	if foa.orgCalls != 1 {
+		t.Fatalf("expected singleflight to coalesce %d concurrent cold lookups into 1 OA query, got %d", callers, foa.orgCalls)
 	}
 }
