@@ -565,6 +565,7 @@ func TestDynamicJGBHFromInviteHookURL_EndToEnd(t *testing.T) {
 
 func TestCreateMeeting_SingleActiveRoomPerHost(t *testing.T) {
 	cfg := testConfig()
+	cfg.Meeting.HostConflictAction = "block"
 	st := &memStore{}
 	_ = st.SaveRoom(context.Background(), store.RoomHookMeta{
 		RoomID:      "oa-mtg-old",
@@ -805,5 +806,127 @@ func TestHandleOrgAvatarsSingleflight(t *testing.T) {
 	}
 	if foa.orgCalls != 1 {
 		t.Fatalf("expected singleflight to coalesce %d concurrent cold lookups into 1 OA query, got %d", callers, foa.orgCalls)
+	}
+}
+
+func TestCreateMeeting_HostConflictRejoinAndVoluntaryLeave(t *testing.T) {
+	cfg := testConfig() // default HostConflictAction == "rejoin"
+	now := time.Unix(1765422000, 0).UTC()
+	st := &memStore{}
+	_ = st.SaveRoom(context.Background(), store.RoomHookMeta{
+		RoomID:      "oa-mtg-old",
+		OAMeetingID: "OA_OLD",
+		RoomTitle:   "正在进行的周会",
+		CreatedBy:   "emp_1",
+	})
+
+	// Host emp_1 crashed/disconnected unexpectedly (no longer in Participants),
+	// while attendee emp_2 is still in oa-mtg-old.
+	fp := &fakePNM{
+		activeRooms: []*pnm.ActiveRoomInfo{
+			{
+				RoomInfo: pnm.RoomInfo{RoomID: "oa-mtg-old", SID: "sid-old", RoomTitle: "正在进行的周会"},
+				Participants: []pnm.ActiveParticipant{
+					{Identity: "emp_2", ExUserID: "emp_2", Name: "李四", IsAdmin: false},
+				},
+			},
+		},
+	}
+
+	mh := NewMeetingHandler(cfg, fp, st)
+	ch := NewClientHandler(cfg, fp, &fakeOA{}, st)
+	ch.now = func() time.Time { return now }
+
+	sendCreate := func(bodyStr string) *httptest.ResponseRecorder {
+		b := []byte(bodyStr)
+		req := httptest.NewRequest(http.MethodPost, "/ext/oa/meeting/create", bytes.NewReader(b))
+		req.Header.Set("API-KEY", cfg.PlugNmeet.APIKey)
+		req.Header.Set("HASH-SIGNATURE", auth.SignHMAC(cfg.PlugNmeet.Secret, b))
+		rec := httptest.NewRecorder()
+		mh.HandleCreateMeeting(rec, req)
+		return rec
+	}
+
+	// 1. Default "rejoin" mode: host clicks start after crash -> seamlessly re-issues token for oa-mtg-old
+	recRejoin := sendCreate(`{"room_id":"oa-mtg-new-1","room_title":"新会","host":{"user_id":"emp_1","name":"张三"}}`)
+	if recRejoin.Code != http.StatusOK {
+		t.Fatalf("expected 200 on rejoin, got %d: %s", recRejoin.Code, recRejoin.Body.String())
+	}
+	var rejoinResp struct {
+		Status bool `json:"status"`
+		Data   struct {
+			RoomID      string `json:"room_id"`
+			SID         string `json:"sid"`
+			OAMeetingID string `json:"oa_meeting_id"`
+			Rejoined    bool   `json:"rejoined"`
+			AccessToken string `json:"access_token"`
+			JoinURL     string `json:"join_url"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(recRejoin.Body.Bytes(), &rejoinResp); err != nil {
+		t.Fatalf("unmarshal rejoin resp: %v", err)
+	}
+	if !rejoinResp.Status || !rejoinResp.Data.Rejoined || rejoinResp.Data.RoomID != "oa-mtg-old" || rejoinResp.Data.OAMeetingID != "OA_OLD" || rejoinResp.Data.AccessToken == "" {
+		t.Fatalf("unexpected rejoin resp: %+v", rejoinResp)
+	}
+	if fp.createCalled != 0 || len(fp.tokenReqs) != 1 || fp.tokenReqs[0].RoomID != "oa-mtg-old" || !fp.tokenReqs[0].UserInfo.IsAdmin {
+		t.Fatalf("expected 0 room creates and 1 admin token for oa-mtg-old, create=%d tokens=%+v", fp.createCalled, fp.tokenReqs)
+	}
+
+	// 2. Non-admin attendee calling /ext/client/meeting/host-left -> 403 Forbidden
+	attendeeTok := signTestJWT(cfg.PlugNmeet.Secret, cfg.PlugNmeet.APIKey, "oa-mtg-old", "emp_2", "李四", false, now)
+	reqNonAdmin := httptest.NewRequest(http.MethodPost, "/ext/client/meeting/host-left", nil)
+	reqNonAdmin.Header.Set("Authorization", "Bearer "+attendeeTok)
+	recNonAdmin := httptest.NewRecorder()
+	ch.HandleHostLeft(recNonAdmin, reqNonAdmin)
+	if recNonAdmin.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-admin host-left, got %d: %s", recNonAdmin.Code, recNonAdmin.Body.String())
+	}
+
+	// 3. Host voluntarily clicks "Leave only" -> POST /ext/client/meeting/host-left marks flag in Redis
+	hostTok := signTestJWT(cfg.PlugNmeet.Secret, cfg.PlugNmeet.APIKey, "oa-mtg-old", "emp_1", "张三", true, now)
+	reqHostLeft := httptest.NewRequest(http.MethodPost, "/ext/client/meeting/host-left", nil)
+	reqHostLeft.Header.Set("Authorization", "Bearer "+hostTok)
+	recHostLeft := httptest.NewRecorder()
+	ch.HandleHostLeft(recHostLeft, reqHostLeft)
+	if recHostLeft.Code != http.StatusOK {
+		t.Fatalf("expected 200 for host-left, got %d: %s", recHostLeft.Code, recHostLeft.Body.String())
+	}
+	metaAfterLeft, _ := st.GetRoom(context.Background(), "oa-mtg-old")
+	if metaAfterLeft == nil || !metaAfterLeft.HostVoluntarilyLeft {
+		t.Fatalf("expected HostVoluntarilyLeft=true in store, got %+v", metaAfterLeft)
+	}
+
+	// 4. Host starts a new meeting after voluntarily leaving -> allowed to create brand-new room
+	recNew := sendCreate(`{"room_id":"oa-mtg-brand-new","room_title":"第二场会","host":{"user_id":"emp_1","name":"张三"}}`)
+	if recNew.Code != http.StatusOK {
+		t.Fatalf("expected 200 on new room after voluntary leave, got %d: %s", recNew.Code, recNew.Body.String())
+	}
+	var newResp struct {
+		Status bool `json:"status"`
+		Data   struct {
+			RoomID   string `json:"room_id"`
+			Rejoined bool   `json:"rejoined"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(recNew.Body.Bytes(), &newResp); err != nil {
+		t.Fatalf("unmarshal new resp: %v", err)
+	}
+	if !newResp.Status || newResp.Data.Rejoined || newResp.Data.RoomID != "oa-mtg-brand-new" || fp.createCalled != 1 {
+		t.Fatalf("expected brand-new room created, got resp=%+v createCalled=%d", newResp, fp.createCalled)
+	}
+
+	// 5. If host later returns online as admin in oa-mtg-old despite old HostVoluntarilyLeft flag,
+	// conflict check still triggers rejoin and clears HostVoluntarilyLeft.
+	fp.activeRooms[0].Participants = append(fp.activeRooms[0].Participants, pnm.ActiveParticipant{
+		Identity: "emp_1", ExUserID: "emp_1", Name: "张三", IsAdmin: true,
+	})
+	recOnline := sendCreate(`{"room_id":"oa-mtg-another","room_title":"又一场会","host":{"user_id":"emp_1","name":"张三"}}`)
+	if recOnline.Code != http.StatusOK || !strings.Contains(recOnline.Body.String(), `"rejoined":true`) || !strings.Contains(recOnline.Body.String(), `"room_id":"oa-mtg-old"`) {
+		t.Fatalf("expected rejoin to oa-mtg-old when host is online admin, got %d: %s", recOnline.Code, recOnline.Body.String())
+	}
+	metaCleared, _ := st.GetRoom(context.Background(), "oa-mtg-old")
+	if metaCleared == nil || metaCleared.HostVoluntarilyLeft {
+		t.Fatalf("expected HostVoluntarilyLeft cleared after rejoin, got %+v", metaCleared)
 	}
 }

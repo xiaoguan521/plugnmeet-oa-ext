@@ -30,6 +30,10 @@ type MeetingConfig struct {
 	// SingleActiveRoomPerHost limits each host to at most one active meeting at a time.
 	// Defaults to true when omitted.
 	SingleActiveRoomPerHost *bool `yaml:"single_active_room_per_host"`
+	// HostConflictAction controls behavior when SingleActiveRoomPerHost detects
+	// an active room for the same host: "rejoin" (default, re-issue join token
+	// for the existing room) or "block" (return HOST_HAS_ACTIVE_MEETING).
+	HostConflictAction string `yaml:"host_conflict_action"`
 }
 
 func (m MeetingConfig) IsSingleActiveRoomPerHost() bool {
@@ -37,6 +41,14 @@ func (m MeetingConfig) IsSingleActiveRoomPerHost() bool {
 		return true
 	}
 	return *m.SingleActiveRoomPerHost
+}
+
+func (m MeetingConfig) GetHostConflictAction() string {
+	v := strings.ToLower(strings.TrimSpace(m.HostConflictAction))
+	if v == "" {
+		return "rejoin"
+	}
+	return v
 }
 
 type ServerConfig struct {
@@ -116,6 +128,7 @@ func (c *Config) applyDefaults() {
 	if c.Server.Listen == "" {
 		c.Server.Listen = ":8090"
 	}
+	c.Meeting.HostConflictAction = c.Meeting.GetHostConflictAction()
 	c.Admin.Username = strings.TrimSpace(c.Admin.Username)
 	if c.Admin.SessionTTL <= 0 {
 		c.Admin.SessionTTL = 8 * time.Hour
@@ -164,6 +177,9 @@ func (c *Config) applyDefaults() {
 }
 
 func (c *Config) validate() error {
+	if action := c.Meeting.GetHostConflictAction(); action != "rejoin" && action != "block" {
+		return fmt.Errorf("config: meeting.host_conflict_action must be 'rejoin' or 'block', got %q", c.Meeting.HostConflictAction)
+	}
 	if c.PlugNmeet.InternalURL == "" {
 		return errors.New("config: plugnmeet.internal_url is required")
 	}

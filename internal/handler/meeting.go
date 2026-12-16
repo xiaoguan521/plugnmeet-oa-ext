@@ -115,6 +115,37 @@ func (h *MeetingHandler) HandleCreateMeeting(w http.ResponseWriter, r *http.Requ
 			if title == "" {
 				title = conflict.RoomID
 			}
+			if h.cfg.Meeting.GetHostConflictAction() == "rejoin" {
+				token, joinURL, tErr := h.mintHostJoinToken(r.Context(), conflict.RoomID, req.Host)
+				if tErr != nil {
+					log.Printf("[create] rejoin room_id=%s host=%s getJoinToken failed: %v", conflict.RoomID, req.Host.UserID, tErr)
+					writeJSON(w, http.StatusBadGateway, map[string]any{"status": false, "msg": tErr.Error()})
+					return
+				}
+				if conflict.Meta != nil && conflict.Meta.HostVoluntarilyLeft {
+					updated := *conflict.Meta
+					updated.HostVoluntarilyLeft = false
+					if sErr := h.store.SaveRoom(r.Context(), updated); sErr != nil {
+						log.Printf("[create] rejoin clear host_voluntarily_left failed room_id=%s: %v", conflict.RoomID, sErr)
+					}
+				}
+				log.Printf("[create] rejoined existing_room_id=%s requested_room_id=%s host=%s existing_title=%q",
+					conflict.RoomID, req.RoomID, req.Host.UserID, title)
+				writeJSON(w, http.StatusOK, map[string]any{
+					"status": true,
+					"msg":    "success",
+					"data": map[string]any{
+						"room_id":       conflict.RoomID,
+						"sid":           conflict.SID,
+						"oa_meeting_id": conflict.OAMeetingID,
+						"room_title":    title,
+						"rejoined":      true,
+						"access_token":  token,
+						"join_url":      joinURL,
+					},
+				})
+				return
+			}
 			log.Printf("[create] blocked room_id=%s host=%s existing_room_id=%s existing_title=%q",
 				req.RoomID, req.Host.UserID, conflict.RoomID, title)
 			writeJSON(w, http.StatusOK, map[string]any{
@@ -177,35 +208,11 @@ func (h *MeetingHandler) HandleCreateMeeting(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	exUserID := strings.TrimSpace(req.Host.ExUserID)
-	if exUserID == "" {
-		exUserID = req.Host.UserID
-	}
-	hostProfilePic := strings.TrimSpace(req.Host.ProfilePic)
-	if hostProfilePic == "" {
-		hostProfilePic = strings.TrimSpace(req.Host.HeadPhoto)
-	}
-	token, err := h.pnm.GetJoinToken(r.Context(), pnm.GetJoinTokenReq{
-		RoomID: roomInfo.RoomID,
-		UserInfo: pnm.UserInfo{
-			Name:    req.Host.Name,
-			UserID:  req.Host.UserID,
-			IsAdmin: true,
-			UserMetadata: &pnm.UserMetadata{
-				ExUserID:   exUserID,
-				ProfilePic: hostProfilePic,
-			},
-		},
-	})
+	token, joinURL, err := h.mintHostJoinToken(r.Context(), roomInfo.RoomID, req.Host)
 	if err != nil {
 		log.Printf("[create] room_id=%s getJoinToken failed: %v", req.RoomID, err)
 		writeJSON(w, http.StatusBadGateway, map[string]any{"status": false, "msg": err.Error()})
 		return
-	}
-
-	joinURL := fmt.Sprintf("/?access_token=%s", url.QueryEscape(token))
-	if h.cfg.PlugNmeet.PublicBaseURL != "" {
-		joinURL = h.cfg.PlugNmeet.PublicBaseURL + joinURL
 	}
 
 	log.Printf("[create] ok room_id=%s oa_meeting_id=%s raw_invite_hook_url=%q invite_hook_url=%q jgbh=%q pt_url=%q",
@@ -223,11 +230,43 @@ func (h *MeetingHandler) HandleCreateMeeting(w http.ResponseWriter, r *http.Requ
 	})
 }
 
+func (h *MeetingHandler) mintHostJoinToken(ctx context.Context, roomID string, host HostInfo) (string, string, error) {
+	exUserID := strings.TrimSpace(host.ExUserID)
+	if exUserID == "" {
+		exUserID = host.UserID
+	}
+	hostProfilePic := strings.TrimSpace(host.ProfilePic)
+	if hostProfilePic == "" {
+		hostProfilePic = strings.TrimSpace(host.HeadPhoto)
+	}
+	token, err := h.pnm.GetJoinToken(ctx, pnm.GetJoinTokenReq{
+		RoomID: roomID,
+		UserInfo: pnm.UserInfo{
+			Name:    host.Name,
+			UserID:  host.UserID,
+			IsAdmin: true,
+			UserMetadata: &pnm.UserMetadata{
+				ExUserID:   exUserID,
+				ProfilePic: hostProfilePic,
+			},
+		},
+	})
+	if err != nil {
+		return "", "", err
+	}
+	joinURL := fmt.Sprintf("/?access_token=%s", url.QueryEscape(token))
+	if h.cfg.PlugNmeet.PublicBaseURL != "" {
+		joinURL = h.cfg.PlugNmeet.PublicBaseURL + joinURL
+	}
+	return token, joinURL, nil
+}
+
 type hostActiveConflict struct {
 	RoomID      string
 	SID         string
 	RoomTitle   string
 	OAMeetingID string
+	Meta        *store.RoomHookMeta
 }
 
 func (h *MeetingHandler) findHostActiveConflict(ctx context.Context, targetRoomID string, host HostInfo) (*hostActiveConflict, error) {
@@ -261,11 +300,17 @@ func (h *MeetingHandler) findHostActiveConflict(ctx context.Context, targetRoomI
 		if !isCreator && !isOnlineAdmin {
 			continue
 		}
+		// If the host voluntarily clicked "Leave only" and is no longer an online
+		// admin in the old room, allow them to start a brand-new meeting.
+		if meta != nil && meta.HostVoluntarilyLeft && !isOnlineAdmin {
+			continue
+		}
 
 		conflict := &hostActiveConflict{
 			RoomID:    r.RoomInfo.RoomID,
 			SID:       r.RoomInfo.SID,
 			RoomTitle: strings.TrimSpace(r.RoomInfo.RoomTitle),
+			Meta:      meta,
 		}
 		if meta != nil {
 			conflict.OAMeetingID = meta.OAMeetingID

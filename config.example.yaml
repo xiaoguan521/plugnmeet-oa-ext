@@ -2,8 +2,13 @@ server:
   listen: ":8090"
 
 meeting:
-  # 单人同时最多允许主持 1 场进行中的活跃会议（默认 true，冲突时返回 HOST_HAS_ACTIVE_MEETING）
+  # 单人同时最多允许主持 1 场进行中的活跃会议（默认 true）
   single_active_room_per_host: true
+  # 检测到同主持人已有未结束会议时的处理策略：
+  # - "rejoin"（默认）：自动为该主持人重签原会议入场链接并放行返回（支持 OA 异常退出后无缝重进）；
+  #   若主持人此前在会中主动点击了「仅离开会议」，则放行创建新会议
+  # - "block"：返回 HOST_HAS_ACTIVE_MEETING 拦截提示
+  host_conflict_action: "rejoin"
 
 admin:
   # 内嵌运维管理后台（仅限内网 Nginx 入口访问，默认关闭）

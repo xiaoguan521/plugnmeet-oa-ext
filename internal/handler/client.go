@@ -786,3 +786,53 @@ func (h *ClientHandler) queryOrgAvatarsSingleflight(
 		return nil, ctx.Err()
 	}
 }
+
+// HandleHostLeft marks the host's current meeting as voluntarily left so that
+// the host can immediately start a new meeting without being rejoined into or
+// blocked by the old room while other participants stay in it.
+func (h *ClientHandler) HandleHostLeft(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"status": false, "msg": "method not allowed"})
+		return
+	}
+
+	claims, err := h.verifyClientJWT(r)
+	if err != nil {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"status": false, "msg": err.Error()})
+		return
+	}
+
+	meta, err := h.store.GetRoom(r.Context(), claims.RoomID)
+	if err != nil {
+		log.Printf("[host-left] room_id=%s user_id=%s read redis failed: %v", claims.RoomID, claims.UserID, err)
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"status": false, "msg": "读取会议信息失败"})
+		return
+	}
+
+	isCreator := meta != nil && strings.TrimSpace(meta.CreatedBy) == claims.UserID
+	if !claims.IsAdmin && !isCreator {
+		writeJSON(w, http.StatusForbidden, map[string]any{"status": false, "msg": "仅主持人可标记主动离开会议"})
+		return
+	}
+
+	var updated store.RoomHookMeta
+	if meta != nil {
+		updated = *meta
+	} else {
+		updated = store.RoomHookMeta{
+			RoomID:    claims.RoomID,
+			CreatedBy: claims.UserID,
+			CreatedAt: h.now().UTC().Unix(),
+		}
+	}
+	updated.HostVoluntarilyLeft = true
+
+	if err := h.store.SaveRoom(r.Context(), updated); err != nil {
+		log.Printf("[host-left] room_id=%s user_id=%s save redis failed: %v", claims.RoomID, claims.UserID, err)
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"status": false, "msg": "保存离开状态失败"})
+		return
+	}
+
+	log.Printf("[host-left] ok room_id=%s user_id=%s", claims.RoomID, claims.UserID)
+	writeJSON(w, http.StatusOK, map[string]any{"status": true, "msg": "ok"})
+}
